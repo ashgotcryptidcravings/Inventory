@@ -52,7 +52,7 @@
       "size": "512x512"
     },
     {
-      "filename": "Inventory_AppIcon_MacOS.png",
+      "filename": "Inventory_AppIcon_iOS.png",
       "idiom": "universal",
       "platform": "ios",
       "size": "1024x1024"
