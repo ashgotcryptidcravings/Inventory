@@ -15,7 +15,7 @@ import SwiftUI
 /// it (e.g. unsigned builds) sync stays off and the app works locally.
 @MainActor
 final class CloudSync: ObservableObject {
-    static let containerID = "iCloud.Foundation.Inventory"
+    static let containerID = "iCloud.com.Foundation.Inventory"
 
     enum Status: Equatable {
         case off(String)          // not configured / no entitlement

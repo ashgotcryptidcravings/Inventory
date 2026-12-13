@@ -3,8 +3,7 @@
 # One-time setup (see the notes at the bottom of this file):
 #   1. Codemagic › Team settings › Team integrations › Developer Portal: add an
 #      App Store Connect API key (App Manager role) named exactly "codemagic".
-#   2. App Store Connect: create the app for bundle ID Foundation.Inventory and
-#      put its numeric Apple ID in APP_STORE_APPLE_ID below.
+#   2. App Store Connect app: bundle ID com.Foundation.Inventory, Apple ID 6846640007.
 #   3. App Store Connect › TestFlight: create the tester groups named in
 #      `beta_groups` (or change the names here to match yours).
 
@@ -20,12 +19,12 @@ workflows:
     environment:
       ios_signing:
         distribution_type: app_store
-        bundle_identifier: Foundation.Inventory
+        bundle_identifier: com.Foundation.Inventory
       vars:
         XCODE_PROJECT: "Inventory.xcodeproj"
         XCODE_SCHEME: "Inventory"
         # App Store Connect › your app › App Information › Apple ID (numbers only).
-        APP_STORE_APPLE_ID: "0000000000"
+        APP_STORE_APPLE_ID: "6846640007"
       xcode: latest
 
     triggering:
@@ -89,8 +88,8 @@ workflows:
       # "What to Test" text comes from release_notes.json in the repo root.
 
 # Notes
-# • The App ID (Foundation.Inventory) needs the iCloud (CloudKit, container
-#   iCloud.Foundation.Inventory) and Push Notifications capabilities enabled in the
+# • The App ID (com.Foundation.Inventory) needs the iCloud (CloudKit, container
+#   iCloud.com.Foundation.Inventory) and Push Notifications capabilities enabled in the
 #   Apple Developer portal, or the App Store profile won't cover the app's
 #   entitlements. Signing once with automatic signing in Xcode enables them.
 # • TestFlight builds use the CloudKit *production* environment: deploy the
