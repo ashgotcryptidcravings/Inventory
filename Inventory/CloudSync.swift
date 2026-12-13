@@ -98,7 +98,8 @@ final class CloudSync: ObservableObject {
             .store(in: &observers)
         // Fallback in case pushes aren't delivered.
         timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.syncNow() }
+            guard let self = self else { return }
+            Task { @MainActor in self.syncNow() }
         }
         syncNow()
     }
@@ -131,24 +132,26 @@ final class CloudSync: ObservableObject {
         if running { again = true; return }
         running = true
         status = .syncing
-        Task {
-            defer {
-                running = false
-                if again { again = false; syncNow() }
-            }
+        Task { @MainActor in
             do {
-                guard try await container!.accountStatus() == .available else {
+                if try await container!.accountStatus() == .available {
+                    try await prepare()
+                    try await pull()
+                    try await push()
+                    status = .upToDate(Date())
+                } else {
                     status = .noAccount
-                    return
                 }
-                try await prepare()
-                try await pull()
-                try await push()
-                status = .upToDate(Date())
             } catch {
                 status = await handle(error)
             }
+            finishRun()
         }
+    }
+
+    private func finishRun() {
+        running = false
+        if again { again = false; syncNow() }
     }
 
     /// Creates the zone and the change subscription once.
@@ -197,7 +200,7 @@ final class CloudSync: ObservableObject {
 
     private nonisolated func fetchChanges(_ database: CKDatabase, since token: CKServerChangeToken?) async throws -> FetchResult {
         let zoneID = CKRecordZone.ID(zoneName: "Inventory", ownerName: CKCurrentUserDefaultName)
-        try await withCheckedThrowingContinuation { continuation in
+        return try await withCheckedThrowingContinuation { continuation in
             var result = FetchResult()
             let config = CKFetchRecordZoneChangesOperation.ZoneConfiguration(previousServerChangeToken: token)
             let operation = CKFetchRecordZoneChangesOperation(recordZoneIDs: [zoneID],
