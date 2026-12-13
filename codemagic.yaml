@@ -4,8 +4,8 @@
 #   1. Codemagic › Team settings › Team integrations › Developer Portal: add an
 #      App Store Connect API key (App Manager role) named exactly "codemagic".
 #   2. App Store Connect app: bundle ID com.Foundation.Inventory, Apple ID 6846640007.
-#   3. App Store Connect › TestFlight: create the tester groups named in
-#      `beta_groups` (or change the names here to match yours).
+#   3. App Store Connect › TestFlight: tester groups "Internal" and "External Testers"
+#      (names must match `beta_groups` below).
 
 workflows:
   ios-testflight:
@@ -82,7 +82,7 @@ workflows:
         submit_to_testflight: true          # required for beta groups
         expire_build_submitted_for_review: true
         beta_groups:                        # must match group names in App Store Connect
-          - Internal Testers                # internal group: available right after processing
+          - Internal                        # internal group: available right after processing
           - External Testers                # external group: after Apple's beta review
         submit_to_app_store: false
       # "What to Test" text comes from release_notes.json in the repo root.
