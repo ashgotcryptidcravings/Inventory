@@ -14,7 +14,7 @@ workflows:
     max_build_duration: 60
 
     integrations:
-      app_store_connect: codemagic          # name of the API key in Codemagic
+      app_store_connect: Codemagic Latest          # name of the API key in Codemagic
 
     environment:
       ios_signing:
