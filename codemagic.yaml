@@ -96,6 +96,9 @@ workflows:
           "$plist" -c 'Set :com.apple.developer.aps-environment production' "$ent"
           "$plist" -c 'Set :com.apple.security.app-sandbox true' "$ent" 2>/dev/null ||
             "$plist" -c 'Add :com.apple.security.app-sandbox bool true' "$ent"
+          cloud_key=com.apple.developer.icloud-container-environment
+          "$plist" -c "Set :$cloud_key Production" "$ent" 2>/dev/null ||
+            "$plist" -c "Add :$cloud_key string Production" "$ent"
           mkdir -p build/macos
           archive="$CM_BUILD_DIR/build/macos/Inventory.xcarchive"
           xcodebuild archive -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" \
@@ -103,6 +106,7 @@ workflows:
             -archivePath "$archive" CURRENT_PROJECT_VERSION="$APP_BUILD_NUMBER" \
             DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="$app_cert" PROVISIONING_PROFILE_SPECIFIER="$uuid" \
+            INFOPLIST_KEY_LSApplicationCategoryType=public.app-category.productivity \
             ENABLE_APP_SANDBOX=YES ONLY_ACTIVE_ARCH=NO
           apps=("$archive"/Products/Applications/*.app)
           [[ ${#apps[@]} -eq 1 && -d "${apps[0]}" ]]
@@ -111,6 +115,13 @@ workflows:
           codesign -d --entitlements :- "$app" > "$tmp/signed.plist"
           [[ $("$plist" -c 'Print :com.apple.security.app-sandbox' "$tmp/signed.plist") == true ]]
           [[ $("$plist" -c 'Print :CFBundleVersion' "$app/Contents/Info.plist") == "$APP_BUILD_NUMBER" ]]
+          category=$("$plist" -c 'Print :LSApplicationCategoryType' "$app/Contents/Info.plist" || true)
+          cloud=$("$plist" -c "Print :$cloud_key" "$tmp/signed.plist" || true)
+          echo "Mac category = $category, CloudKit environment = $cloud"
+          if [[ "$category" != public.app-category.productivity || "$cloud" != Production ]]; then
+            echo "Mac release metadata check failed before packaging." >&2
+            exit 1
+          fi
           pkg=build/macos/Inventory.pkg
           # Codemagic permits productsign to use the installer key without a GUI prompt.
           xcrun productbuild --component "$app" /Applications "$tmp/unsigned.pkg"
