@@ -88,7 +88,7 @@ workflows:
                   sys.exit("No signing identity matches MAC_PROFILE. Check MAC_APP_P12 and its private key.")
           PY
           )
-          installer=$(awk -v team="($TEAM_ID)" 'index($0,team) && /"3rd Party Mac Developer Installer:/ {print $2; exit}' "$tmp/identities")
+          installer=$(awk -F'"' -v team="($TEAM_ID)" 'index($0,team) && /"3rd Party Mac Developer Installer:/ {print $2; exit}' "$tmp/identities")
           : "${app_cert:?Check Mac App Distribution certificate and private key}"
           : "${installer:?Check Mac Installer Distribution certificate and private key}"
 
@@ -112,7 +112,9 @@ workflows:
           [[ $("$plist" -c 'Print :com.apple.security.app-sandbox' "$tmp/signed.plist") == true ]]
           [[ $("$plist" -c 'Print :CFBundleVersion' "$app/Contents/Info.plist") == "$APP_BUILD_NUMBER" ]]
           pkg=build/macos/Inventory.pkg
-          xcrun productbuild --component "$app" /Applications --sign "$installer" "$pkg"
+          # Codemagic permits productsign to use the installer key without a GUI prompt.
+          xcrun productbuild --component "$app" /Applications "$tmp/unsigned.pkg"
+          xcrun productsign --sign "$installer" "$tmp/unsigned.pkg" "$pkg"
           pkgutil --check-signature "$pkg"
     artifacts:
       - build/macos/*.pkg
