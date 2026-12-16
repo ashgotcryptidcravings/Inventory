@@ -8,15 +8,22 @@ struct ContentView: View {
     @State private var editingIsNew = false
     /// True while the open item is being added or has unsaved changes.
     @State private var detailIsBusy = false
+    /// Bumped by the toolbar's back button; the editor decides what Back means.
+    @State private var backRequests = 0
+    /// New Item Setup's code page handles scans itself.
+    @State private var detailTakesScans = false
+    /// The open editor has unsaved input; Back turns red and asks first.
+    @State private var detailHasUnsaved = false
     @State private var sheet: ScannerSheet?
 
     enum ScannerSheet: Identifiable {
-        case pairing, config, camera
+        case pairing, config, camera, printing
         case data(URL?)
         case label(InventoryItem)
         var id: String {
             switch self {
             case .data: return "data"
+            case .printing: return "printing"
             case .pairing: return "pairing"
             case .config: return "config"
             case .camera: return "camera"
@@ -42,10 +49,12 @@ struct ContentView: View {
 
             if let item = editing {
                 ItemDetailView(item: item, isNew: editingIsNew, isBusy: $detailIsBusy,
+                               backRequests: backRequests, takesScans: $detailTakesScans,
+                               hasUnsaved: $detailHasUnsaved,
                                onClose: { editing = nil; detailIsBusy = false })
                     .id(item.id)
             } else {
-                ItemGridView(trailingInset: panelContent == nil || panelAsSheet ? 0 : ScanPanel.width,
+                ItemListView(trailingInset: panelContent == nil || panelAsSheet ? 0 : ScanPanel.width,
                              onOpen: { item, isNew in
                                  if isNew {
                                      editingIsNew = true
@@ -53,9 +62,13 @@ struct ContentView: View {
                                  } else {
                                      showInPanel(item.id, newItem: nil)
                                  }
+                             },
+                             onEdit: { item in
+                                 editingIsNew = false
+                                 editing = item
                              })
-                    // The grid makes room in one step instead of re-laying out
-                    // its columns on every frame of the panel's slide.
+                    // The list makes room in one step instead of re-laying out
+                    // its rows on every frame of the panel's slide.
                     .transaction { $0.animation = nil }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .trailing) {
@@ -94,8 +107,54 @@ struct ContentView: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .automatic) {
-                if let level = scanner.battery.level {
+            // macOS shows only one view's navigation items, so the editor's back
+            // button lives here and replaces the capture tools while editing.
+            ToolbarItem(placement: .navigation) {
+                if editing != nil {
+                    Button { backRequests += 1 } label: {
+                        Label("Back", systemImage: "chevron.left")
+                            .foregroundColor(detailHasUnsaved ? .red : .primary)
+                    }
+                    .labelStyle(.titleAndIcon)
+                    .help(detailHasUnsaved ? "Back. Asks before discarding changes" : "Back")
+                    .keyboardShortcut("[", modifiers: .command)
+                }
+            }
+            // Capture and output tools sit with the title; data actions stay on the right.
+            ToolbarItem(placement: .navigation) {
+                if editing == nil {
+                    Button { sheet = .printing } label: {
+                        Image(systemName: "printer")
+                    }
+                    .accessibilityLabel("Print")
+                    .help("Printer, queue and print history")
+                }
+            }
+            ToolbarItem(placement: .navigation) {
+                if editing == nil {
+                    Button {
+                        sheet = .camera
+                    } label: {
+                        Image(systemName: "camera.viewfinder")
+                    }
+                    .accessibilityLabel("Camera scan")
+                    .help("Scan a code with the camera")
+                }
+            }
+            ToolbarItem(placement: .navigation) {
+                if editing == nil {
+                    Button {
+                        sheet = .pairing
+                    } label: {
+                        Image(systemName: "barcode.viewfinder")
+                            .foregroundColor(scanner.isConnected ? .green : .primary)
+                    }
+                    .accessibilityLabel(scanner.isConnected ? "Scanner connected" : "Pair scanner")
+                    .help(scanner.isConnected ? "Scanner connected" : "Pair scanner")
+                }
+            }
+            ToolbarItem(placement: .navigation) {
+                if editing == nil, let level = scanner.battery.level {
                     BatteryBadge(level: level)
                 }
             }
@@ -108,26 +167,10 @@ struct ContentView: View {
                 .help("iCloud and Backups")
                 .disabled(editing != nil)
             }
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    sheet = .camera
-                } label: {
-                    Image(systemName: "camera.viewfinder")
-                }
-                .help("Scan a code with the camera")
-            }
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    sheet = .pairing
-                } label: {
-                    Image(systemName: "barcode.viewfinder")
-                        .foregroundColor(scanner.isConnected ? .green : .primary)
-                }
-                .help(scanner.isConnected ? "Scanner connected" : "Pair scanner")
-            }
         }
         .sheet(item: $sheet) { which in
             switch which {
+            case .printing: PrintSheet()
             case .data(let url): InventoryDataView(initialBackup: url)
             case .pairing:
                 #if os(macOS)
@@ -175,6 +218,7 @@ struct ContentView: View {
                   },
                   onPrintLabel: {
                       let item = panel.item
+                      guard !Taxonomy.isTest(item.classification) else { return }
                       if inSheet { closePanel() }
                       DispatchQueue.main.async { sheet = .label(item) }
                   },
@@ -198,6 +242,8 @@ struct ContentView: View {
 
     private func handleScan(_ scan: ScannedCode) {
         let code = scan.value
+        // New Item Setup is waiting for this code; it fills the field itself.
+        if editing != nil && detailTakesScans { return }
         // Don't throw away an item that's being added or edited.
         if editing != nil && detailIsBusy {
             scanner.signalError()
@@ -256,15 +302,16 @@ struct ScanBanner: View {
     }
 }
 
-struct ItemGridView: View {
+/// All items as one list on Mac and iPhone. Tap opens the panel; long press
+/// (or right-click on Mac) offers Edit and Delete.
+struct ItemListView: View {
     @EnvironmentObject var store: InventoryStore
     /// Room left on the right for the scan panel.
     var trailingInset: CGFloat = 0
     let onOpen: (InventoryItem, Bool) -> Void
+    let onEdit: (InventoryItem) -> Void
 
     @State private var search = ""
-    @State private var deleteMode = false
-    @State private var pendingDelete: InventoryItem?
     @AppStorage("codeFilter") private var codeFilter: CodeFilter = .all
 
     enum CodeFilter: String, CaseIterable, Identifiable {
@@ -273,8 +320,6 @@ struct ItemGridView: View {
         case withoutCode = "Without Code"
         var id: Self { self }
     }
-
-    private let columns = [GridItem(.adaptive(minimum: 150, maximum: 170), spacing: 28)]
 
     private var filtered: [InventoryItem] {
         guard !search.isEmpty else { return store.items }
@@ -288,165 +333,279 @@ struct ItemGridView: View {
         }
     }
 
-    private var withCode: [InventoryItem] { filtered.filter(\.hasCode) }
-    private var withoutCode: [InventoryItem] { filtered.filter { !$0.hasCode } }
+    // Missing and out-of-stock items sort to the top of each list.
+    private var withCode: [InventoryItem] { InventoryItem.prioritized(filtered.filter(\.hasCode)) }
+    private var withoutCode: [InventoryItem] { InventoryItem.prioritized(filtered.filter { !$0.hasCode }) }
 
     var body: some View {
+        let hasUncodedItems = store.items.contains { !$0.hasCode }
         ScrollView {
-            Picker("Show", selection: $codeFilter) {
-                ForEach(CodeFilter.allCases) { Text($0.rawValue).tag($0) }
+            if hasUncodedItems {
+                Picker("Show", selection: $codeFilter) {
+                    ForEach(CodeFilter.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 320)
+                .padding(.top, 18)
+                .padding(.horizontal, 16)
+                .help("Show items with or without a barcode / QR code")
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 320)
-            .padding(.top, 18)
-            .help("Show items with or without a barcode / QR code")
 
-            LazyVGrid(columns: columns, spacing: 28) {
-                switch codeFilter {
+            LazyVStack(spacing: 8) {
+                switch hasUncodedItems ? codeFilter : .withCode {
                 case .all:
                     section("With Barcode / QR", withCode)
                     section("Without Code", withoutCode)
                 case .withCode:
-                    tiles(withCode)
+                    rows(withCode)
                 case .withoutCode:
-                    tiles(withoutCode)
+                    rows(withoutCode)
                 }
             }
-            .padding(28)
+            .frame(maxWidth: 760)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity)
         }
         .padding(.trailing, trailingInset)
         .searchable(text: $search, prompt: "Search...")
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
+            ToolbarItem(placement: .primaryAction) {
                 Button {
-                    deleteMode = false
                     onOpen(InventoryItem(), true)
                 } label: {
                     Image(systemName: "plus.square")
                 }
+                .accessibilityLabel("Add item")
                 .help("Add item")
-
-                Button {
-                    deleteMode.toggle()
-                } label: {
-                    Image(systemName: deleteMode ? "trash.fill" : "trash")
-                        .foregroundColor(deleteMode ? .red : .primary)
-                }
-                .help(deleteMode ? "Tap an item to delete it" : "Delete items")
             }
-        }
-        .alert(item: $pendingDelete) { item in
-            Alert(
-                title: Text("Delete \(item.name.isEmpty ? "this item" : item.name)?"),
-                message: Text("This can't be undone."),
-                primaryButton: .destructive(Text("Delete")) {
-                    store.delete(item.id)
-                },
-                secondaryButton: .cancel()
-            )
         }
     }
 }
 
-extension ItemGridView {
+extension ItemListView {
     @ViewBuilder
     func section(_ title: String, _ items: [InventoryItem]) -> some View {
         if !items.isEmpty {
             Section {
-                tiles(items)
+                rows(items)
             } header: {
                 Text("\(title) (\(items.count))")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundColor(.white.opacity(0.85))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 4)
+                    .padding(.top, 12)
+                    .padding(.bottom, 2)
             }
         }
     }
 
-    func tiles(_ items: [InventoryItem]) -> some View {
+    func rows(_ items: [InventoryItem]) -> some View {
         ForEach(items) { item in
             Button {
-                if deleteMode {
-                    pendingDelete = item
-                } else {
-                    onOpen(item, false)
-                }
+                onOpen(item, false)
             } label: {
-                ItemTile(item: item, image: store.image(for: item), deleteMode: deleteMode)
-                    .contentShape(Rectangle())
+                ItemRow(item: item, image: store.image(for: item))
+                    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                // Test objects can only be viewed and deleted.
+                if !Taxonomy.isTest(item.classification) {
+                    Button { onEdit(item) } label: { Label("Edit", systemImage: "pencil") }
+                }
+                // The submenu is the confirmation: no alert has to appear while
+                // the context menu closes, which iOS can ignore.
+                Menu {
+                    Button(role: .destructive) { withAnimation { store.delete(item.id) } } label: {
+                        Label("Delete \(item.name.isEmpty ? "Item" : "\u{201C}\(item.name)\u{201D}")", systemImage: "trash")
+                    }
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            }
         }
     }
 }
 
-struct ItemTile: View {
+struct ItemRow: View {
     let item: InventoryItem
     let image: PlatformImage?
-    let deleteMode: Bool
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    /// A narrow iPhone has no middle column; the code goes on a third line.
+    private var codeBelowName: Bool { sizeClass == .compact }
+    #else
+    private let codeBelowName = false
+    #endif
 
     var body: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                if let image = image {
-                    Image(platformImage: image)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    Color.placeholderBlue
+        HStack(spacing: 14) {
+            ItemPhoto(image: image)
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(item.itemStatus.map(Self.color) ?? Color.white, lineWidth: 2)
+                )
+                .overlay {
+                    if let status = item.itemStatus {
+                        // Hazard over the photo; the subtitle also names the status.
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 26, weight: .bold))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(status == .missing ? Color.black : Color.white, Self.color(status))
+                            .shadow(color: .black.opacity(0.6), radius: 3)
+                            .accessibilityLabel(status.name)
+                    }
+                }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.name.isEmpty ? "Untitled" : item.name)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundColor(.white)
+                    .lineLimit(2)
+                Text(subtitle)
+                    .font(.system(size: 13))
+                    .foregroundColor(.white.opacity(0.7))
+                    .lineLimit(1)
+                if codeBelowName, let code = item.barcode, !code.isEmpty {
+                    Text(Self.shortened(code))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.6))
+                        .lineLimit(1)
                 }
             }
-            .frame(width: 150, height: 150)
-            .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 30, style: .continuous)
-                    .stroke(Color.white, lineWidth: 3)
-            )
-            // Classification symbol (top-right), genre-style badge (bottom-left),
-            // barcode / QR type (bottom-right). Symbols are set in TaxonomyCatalog.swift.
-            .overlay(alignment: .topTrailing) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !codeBelowName, let code = item.barcode, !code.isEmpty {
+                HStack(spacing: 12) {
+                    CodeThumbnail(code: code, kind: item.codeKind, size: .regular)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.codeKind.name.uppercased())
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.55))
+                        Text(Self.shortened(code))
+                            .font(.system(size: 14, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.85))
+                            .lineLimit(1)
+                    }
+                }
+                .frame(width: 270, alignment: .leading)
+                .help(code)
+            }
+
+            // Narrow iPhone: the drawn code stands upright beside the badges.
+            if codeBelowName, let code = item.barcode, !code.isEmpty {
+                CodeThumbnail(code: code, kind: item.codeKind, size: .vertical)
+            }
+
+            // Classification, genre-style badge and barcode / QR type.
+            // Symbols are set in TaxonomyCatalog.swift.
+            HStack(spacing: 6) {
                 if let glyph = item.classificationGlyph {
-                    GlyphBadge(glyph: glyph)
-                        .padding(8)
+                    GlyphBadge(glyph: glyph, size: 12)
                         .help(item.classificationNode?.pathName ?? "")
                 }
-            }
-            .overlay(alignment: .bottomLeading) {
                 if let option = item.badgeOption, let glyph = option.glyph {
-                    GlyphBadge(glyph: glyph, tint: option.tint)
-                        .padding(8)
+                    GlyphBadge(glyph: glyph, tint: option.tint, size: 12)
                         .help(option.name)
                 }
-            }
-            .overlay(alignment: .bottomTrailing) {
                 if item.hasCode {
                     GlyphBadge(glyph: .sf(item.codeKind.symbolName), size: 11)
-                        .padding(8)
                         .help(item.codeKind.name)
                 }
             }
-            .overlay(alignment: .topLeading) {
-                if deleteMode {
-                    Image(systemName: "minus.circle.fill")
-                        .font(.system(size: 26))
-                        .foregroundColor(.red)
-                        .background(Circle().fill(Color.white).padding(4))
-                        .offset(x: -8, y: -8)
-                }
-            }
-
-            VStack(spacing: 0) {
-                Text(item.name.isEmpty ? "Untitled" : item.name)
-                    .font(.system(size: 18))
-                    .lineLimit(1)
-                Text(item.loggingDate.formatted(date: .numeric, time: .omitted))
-                    .font(.system(size: 14))
-                    .foregroundColor(.white.opacity(0.8))
-            }
-            .foregroundColor(.white)
+            // Room for all three badges, so fewer never shift the code column.
+            .frame(width: 86, alignment: .trailing)
         }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.white.opacity(0.06))
+        )
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Display only: at most 13 characters (an EAN-13), so every row lines up.
+    /// The stored code is never changed.
+    static func shortened(_ code: String, limit: Int = 13) -> String {
+        code.count <= limit ? code : String(code.prefix(limit - 1)) + "…"
+    }
+
+    static func color(_ status: ItemStatus) -> Color { status == .missing ? .yellow : .red }
+
+    private var subtitle: String {
+        let date = item.loggingDate.formatted(date: .numeric, time: .omitted)
+        let parts = [item.itemStatus?.name, item.manufacturer.isEmpty ? nil : item.manufacturer, date]
+        return parts.compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// A small redrawn barcode or QR code for list rows. Uses CodeRenderer's cache.
+struct CodeThumbnail: View {
+    enum Size {
+        case regular
+        /// A tall, narrow slot: barcodes are turned upright, and a barcode with
+        /// more bars than the slot can draw at one pixel each is shown as a QR.
+        case vertical
+    }
+    let code: String
+    let kind: CodeKind
+    let size: Size
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        if size == .vertical { vertical } else { horizontal }
+    }
+
+    /// Display only. The stored code type is unchanged.
+    private var vertical: some View {
+        let slot = CGSize(width: 34, height: 64)
+        let linear = CodeRenderer.image(for: code, kind: kind).flatMap { $0.kind.is2D ? nil : $0 }
+        let fits = linear.map { CGFloat($0.image.width) <= (slot.height - 6) * displayScale } ?? false
+        return ZStack {
+            if let (image, drawn) = linear, fits, drawn != .pdf417 {
+                Image(decorative: image, scale: 1)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: slot.height - 6, height: slot.width - 6)
+                    .rotationEffect(.degrees(90))
+                    .frame(width: slot.width - 6, height: slot.height - 6)
+                    .padding(3)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.white))
+            } else if let (image, _) = CodeRenderer.image(for: code, kind: linear == nil ? kind : .qr) {
+                let side = slot.width - 6
+                Image(decorative: image, scale: 1)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: side, height: side)
+                    .padding(3)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.white))
+            }
+        }
+        .frame(width: slot.width, height: slot.height)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var horizontal: some View {
+        // A fixed slot keeps the text beside it aligned across rows.
+        let slot = CGSize(width: 116, height: 44)
+        ZStack {
+            if let (image, drawn) = CodeRenderer.image(for: code, kind: kind) {
+                let side = slot.height - 6
+                Image(decorative: image, scale: 1)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: drawn.is2D ? side : slot.width - 6,
+                           height: drawn.is2D ? side : (drawn == .pdf417 ? side : slot.height - 6))
+                    .padding(3)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.white))
+            }
+        }
+        .frame(width: slot.width, height: slot.height)
+        .accessibilityHidden(true)
     }
 }
 

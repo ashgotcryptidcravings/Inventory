@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		7221565A30D2AC490007A705 /* NoImage.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 7221565930D2AC490007A705 /* NoImage.jpg */; };
+		7221565C30D2C0A00007A705 /* TestData.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 7221565B30D2C0A00007A705 /* TestData.jpg */; };
 		729544C33064E36B00B33115 /* InventoryApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729544C23064E36B00B33115 /* InventoryApp.swift */; };
 		729544C53064E36B00B33115 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729544C43064E36B00B33115 /* ContentView.swift */; };
 		729544C73064E36E00B33115 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 729544C63064E36E00B33115 /* Assets.xcassets */; };
@@ -17,34 +19,42 @@
 		729544D93064F39E00B33115 /* InventoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729544D83064F39E00B33115 /* InventoryStore.swift */; };
 		729544DB3064F3AE00B33115 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729544DA3064F3AE00B33115 /* Theme.swift */; };
 		729544DD3064F3D100B33115 /* ItemDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729544DC3064F3D100B33115 /* ItemDetailView.swift */; };
-		72954500306500000000002C /* CloudSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000002B /* CloudSync.swift */; };
-		729545003065000000000045 /* CloudSharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000044 /* CloudSharing.swift */; };
-		729545003065000000000043 /* InventoryDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000042 /* InventoryDataView.swift */; };
-		729545003065000000000041 /* InventoryBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000040 /* InventoryBackup.swift */; };
-		72954500306500000000002A /* iOSSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000029 /* iOSSupport.swift */; };
-		729545003065000000000028 /* CameraScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000027 /* CameraScanner.swift */; };
-		729545003065000000000026 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000025 /* Platform.swift */; };
-		729545003065000000000024 /* ClassificationEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000023 /* ClassificationEditor.swift */; };
-		729545003065000000000022 /* TaxonomyCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000021 /* TaxonomyCatalog.swift */; };
-		729545003065000000000020 /* Taxonomy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000001F /* Taxonomy.swift */; };
-		72954500306500000000001E /* ScannerBattery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000001D /* ScannerBattery.swift */; };
-		72954500306500000000001C /* LabelSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000001B /* LabelSheet.swift */; };
-		72954500306500000000001A /* LabelRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000019 /* LabelRenderer.swift */; };
-		729545003065000000000018 /* PhotoSourceMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000017 /* PhotoSourceMenu.swift */; };
-		729545003065000000000016 /* ScanPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000015 /* ScanPanel.swift */; };
-		729545003065000000000014 /* CodeRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000013 /* CodeRenderer.swift */; };
-		729545003065000000000012 /* ScannerConfig in Resources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000011 /* ScannerConfig */; };
-		729545003065000000000010 /* ScannerConfigView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000000F /* ScannerConfigView.swift */; };
-		72954500306500000000000E /* SerialPortLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000000D /* SerialPortLink.swift */; };
-		72954500306500000000000C /* HIDScannerLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000000B /* HIDScannerLink.swift */; };
-		72954500306500000000000A /* BLEScannerLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000009 /* BLEScannerLink.swift */; };
 		729545003065000000000002 /* PairingCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000001 /* PairingCode.swift */; };
 		729545003065000000000004 /* SSIProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000003 /* SSIProtocol.swift */; };
 		729545003065000000000006 /* ScannerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000005 /* ScannerManager.swift */; };
 		729545003065000000000008 /* ScannerPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000007 /* ScannerPairingView.swift */; };
+		72954500306500000000000A /* BLEScannerLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000009 /* BLEScannerLink.swift */; };
+		72954500306500000000000C /* HIDScannerLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000000B /* HIDScannerLink.swift */; };
+		72954500306500000000000E /* SerialPortLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000000D /* SerialPortLink.swift */; };
+		729545003065000000000010 /* ScannerConfigView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000000F /* ScannerConfigView.swift */; };
+		729545003065000000000012 /* ScannerConfig in Resources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000011 /* ScannerConfig */; };
+		729545003065000000000014 /* CodeRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000013 /* CodeRenderer.swift */; };
+		729545003065000000000016 /* ScanPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000015 /* ScanPanel.swift */; };
+		729545003065000000000018 /* PhotoSourceMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000017 /* PhotoSourceMenu.swift */; };
+		72954500306500000000001A /* LabelRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000019 /* LabelRenderer.swift */; };
+		72954500306500000000001C /* LabelSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000001B /* LabelSheet.swift */; };
+		72954500306500000000001E /* ScannerBattery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000001D /* ScannerBattery.swift */; };
+		729545003065000000000020 /* Taxonomy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000001F /* Taxonomy.swift */; };
+		729545003065000000000022 /* TaxonomyCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000021 /* TaxonomyCatalog.swift */; };
+		729545003065000000000024 /* ClassificationEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000023 /* ClassificationEditor.swift */; };
+		729545003065000000000026 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000025 /* Platform.swift */; };
+		729545003065000000000028 /* CameraScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000027 /* CameraScanner.swift */; };
+		72954500306500000000002A /* iOSSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000029 /* iOSSupport.swift */; };
+		72954500306500000000002C /* CloudSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000002B /* CloudSync.swift */; };
+		729545003065000000000041 /* InventoryBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000040 /* InventoryBackup.swift */; };
+		729545003065000000000043 /* InventoryDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000042 /* InventoryDataView.swift */; };
+		729545003065000000000045 /* CloudSharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000044 /* CloudSharing.swift */; };
+		729545003065000000000047 /* ScanRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000046 /* ScanRecovery.swift */; };
+		729545003065000000000049 /* SupvanProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000048 /* SupvanProtocol.swift */; };
+		729545003065000000000051 /* SupvanPrinter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000050 /* SupvanPrinter.swift */; };
+		729545003065000000000053 /* PrintCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000052 /* PrintCenter.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		005F71EB50BA45BCBCB60602 /* FILE_TREE.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = FILE_TREE.md; sourceTree = "<group>"; };
+		4C40833729634062B026A715 /* AGENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = AGENTS.md; sourceTree = "<group>"; };
+		7221565930D2AC490007A705 /* NoImage.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = NoImage.jpg; sourceTree = "<group>"; };
+		7221565B30D2C0A00007A705 /* TestData.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = TestData.jpg; sourceTree = "<group>"; };
 		729544BF3064E36B00B33115 /* Inventory.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Inventory.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		729544C23064E36B00B33115 /* InventoryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryApp.swift; sourceTree = "<group>"; };
 		729544C43064E36B00B33115 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
@@ -57,33 +67,37 @@
 		729544D83064F39E00B33115 /* InventoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryStore.swift; sourceTree = "<group>"; };
 		729544DA3064F3AE00B33115 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		729544DC3064F3D100B33115 /* ItemDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemDetailView.swift; sourceTree = "<group>"; };
-		72954500306500000000002E /* Info-iOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-iOS.plist"; sourceTree = "<group>"; };
-		72954500306500000000002D /* Inventory-iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Inventory-iOS.entitlements"; sourceTree = "<group>"; };
-		72954500306500000000002B /* CloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSync.swift; sourceTree = "<group>"; };
-		729545003065000000000044 /* CloudSharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSharing.swift; sourceTree = "<group>"; };
-		729545003065000000000042 /* InventoryDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryDataView.swift; sourceTree = "<group>"; };
-		729545003065000000000040 /* InventoryBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryBackup.swift; sourceTree = "<group>"; };
-		729545003065000000000029 /* iOSSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSSupport.swift; sourceTree = "<group>"; };
-		729545003065000000000027 /* CameraScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScanner.swift; sourceTree = "<group>"; };
-		729545003065000000000025 /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
-		729545003065000000000023 /* ClassificationEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClassificationEditor.swift; sourceTree = "<group>"; };
-		729545003065000000000021 /* TaxonomyCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaxonomyCatalog.swift; sourceTree = "<group>"; };
-		72954500306500000000001F /* Taxonomy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taxonomy.swift; sourceTree = "<group>"; };
-		72954500306500000000001D /* ScannerBattery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerBattery.swift; sourceTree = "<group>"; };
-		72954500306500000000001B /* LabelSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabelSheet.swift; sourceTree = "<group>"; };
-		729545003065000000000019 /* LabelRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabelRenderer.swift; sourceTree = "<group>"; };
-		729545003065000000000017 /* PhotoSourceMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoSourceMenu.swift; sourceTree = "<group>"; };
-		729545003065000000000015 /* ScanPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanPanel.swift; sourceTree = "<group>"; };
-		729545003065000000000013 /* CodeRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeRenderer.swift; sourceTree = "<group>"; };
-		729545003065000000000011 /* ScannerConfig */ = {isa = PBXFileReference; lastKnownFileType = folder; path = ScannerConfig; sourceTree = "<group>"; };
-		72954500306500000000000F /* ScannerConfigView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerConfigView.swift; sourceTree = "<group>"; };
-		72954500306500000000000D /* SerialPortLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SerialPortLink.swift; sourceTree = "<group>"; };
-		72954500306500000000000B /* HIDScannerLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HIDScannerLink.swift; sourceTree = "<group>"; };
-		729545003065000000000009 /* BLEScannerLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BLEScannerLink.swift; sourceTree = "<group>"; };
 		729545003065000000000001 /* PairingCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingCode.swift; sourceTree = "<group>"; };
 		729545003065000000000003 /* SSIProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSIProtocol.swift; sourceTree = "<group>"; };
 		729545003065000000000005 /* ScannerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerManager.swift; sourceTree = "<group>"; };
 		729545003065000000000007 /* ScannerPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerPairingView.swift; sourceTree = "<group>"; };
+		729545003065000000000009 /* BLEScannerLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BLEScannerLink.swift; sourceTree = "<group>"; };
+		72954500306500000000000B /* HIDScannerLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HIDScannerLink.swift; sourceTree = "<group>"; };
+		72954500306500000000000D /* SerialPortLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SerialPortLink.swift; sourceTree = "<group>"; };
+		72954500306500000000000F /* ScannerConfigView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerConfigView.swift; sourceTree = "<group>"; };
+		729545003065000000000011 /* ScannerConfig */ = {isa = PBXFileReference; lastKnownFileType = folder; path = ScannerConfig; sourceTree = "<group>"; };
+		729545003065000000000013 /* CodeRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeRenderer.swift; sourceTree = "<group>"; };
+		729545003065000000000015 /* ScanPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanPanel.swift; sourceTree = "<group>"; };
+		729545003065000000000017 /* PhotoSourceMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoSourceMenu.swift; sourceTree = "<group>"; };
+		729545003065000000000019 /* LabelRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabelRenderer.swift; sourceTree = "<group>"; };
+		72954500306500000000001B /* LabelSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabelSheet.swift; sourceTree = "<group>"; };
+		72954500306500000000001D /* ScannerBattery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerBattery.swift; sourceTree = "<group>"; };
+		72954500306500000000001F /* Taxonomy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Taxonomy.swift; sourceTree = "<group>"; };
+		729545003065000000000021 /* TaxonomyCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaxonomyCatalog.swift; sourceTree = "<group>"; };
+		729545003065000000000023 /* ClassificationEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClassificationEditor.swift; sourceTree = "<group>"; };
+		729545003065000000000025 /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
+		729545003065000000000027 /* CameraScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScanner.swift; sourceTree = "<group>"; };
+		729545003065000000000029 /* iOSSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSSupport.swift; sourceTree = "<group>"; };
+		72954500306500000000002B /* CloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSync.swift; sourceTree = "<group>"; };
+		72954500306500000000002D /* Inventory-iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Inventory-iOS.entitlements"; sourceTree = "<group>"; };
+		72954500306500000000002E /* Info-iOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-iOS.plist"; sourceTree = "<group>"; };
+		729545003065000000000040 /* InventoryBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryBackup.swift; sourceTree = "<group>"; };
+		729545003065000000000042 /* InventoryDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryDataView.swift; sourceTree = "<group>"; };
+		729545003065000000000044 /* CloudSharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSharing.swift; sourceTree = "<group>"; };
+		729545003065000000000046 /* ScanRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanRecovery.swift; sourceTree = "<group>"; };
+		729545003065000000000048 /* SupvanProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupvanProtocol.swift; sourceTree = "<group>"; };
+		729545003065000000000050 /* SupvanPrinter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupvanPrinter.swift; sourceTree = "<group>"; };
+		729545003065000000000052 /* PrintCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintCenter.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -101,6 +115,8 @@
 			isa = PBXGroup;
 			children = (
 				729544C13064E36B00B33115 /* Inventory */,
+				4C40833729634062B026A715 /* AGENTS.md */,
+				005F71EB50BA45BCBCB60602 /* FILE_TREE.md */,
 				729544C03064E36B00B33115 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -126,6 +142,10 @@
 				729545003065000000000040 /* InventoryBackup.swift */,
 				729545003065000000000029 /* iOSSupport.swift */,
 				729545003065000000000027 /* CameraScanner.swift */,
+				729545003065000000000052 /* PrintCenter.swift */,
+				729545003065000000000050 /* SupvanPrinter.swift */,
+				729545003065000000000048 /* SupvanProtocol.swift */,
+				729545003065000000000046 /* ScanRecovery.swift */,
 				729545003065000000000025 /* Platform.swift */,
 				729545003065000000000023 /* ClassificationEditor.swift */,
 				729545003065000000000021 /* TaxonomyCatalog.swift */,
@@ -136,6 +156,8 @@
 				729545003065000000000017 /* PhotoSourceMenu.swift */,
 				729545003065000000000015 /* ScanPanel.swift */,
 				729545003065000000000013 /* CodeRenderer.swift */,
+				7221565930D2AC490007A705 /* NoImage.jpg */,
+				7221565B30D2C0A00007A705 /* TestData.jpg */,
 				729545003065000000000011 /* ScannerConfig */,
 				72954500306500000000000F /* ScannerConfigView.swift */,
 				72954500306500000000000D /* SerialPortLink.swift */,
@@ -226,6 +248,8 @@
 			files = (
 				729544CA3064E36E00B33115 /* Preview Assets.xcassets in Resources */,
 				729544C73064E36E00B33115 /* Assets.xcassets in Resources */,
+				7221565A30D2AC490007A705 /* NoImage.jpg in Resources */,
+				7221565C30D2C0A00007A705 /* TestData.jpg in Resources */,
 				729545003065000000000012 /* ScannerConfig in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -251,6 +275,10 @@
 				729545003065000000000041 /* InventoryBackup.swift in Sources */,
 				72954500306500000000002A /* iOSSupport.swift in Sources */,
 				729545003065000000000028 /* CameraScanner.swift in Sources */,
+				729545003065000000000053 /* PrintCenter.swift in Sources */,
+				729545003065000000000051 /* SupvanPrinter.swift in Sources */,
+				729545003065000000000049 /* SupvanProtocol.swift in Sources */,
+				729545003065000000000047 /* ScanRecovery.swift in Sources */,
 				729545003065000000000026 /* Platform.swift in Sources */,
 				729545003065000000000024 /* ClassificationEditor.swift in Sources */,
 				729545003065000000000022 /* TaxonomyCatalog.swift in Sources */,
@@ -393,28 +421,8 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				INVENTORY_CLOUD_ENVIRONMENT = Development;
-				INVENTORY_PUSH_ENVIRONMENT = development;
-				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Inventory/Inventory.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Inventory/Inventory-iOS.entitlements";
-				"INFOPLIST_FILE[sdk=macosx*]" = "Inventory/Info-Mac.plist";
-				"INFOPLIST_FILE[sdk=iphone*]" = "Inventory/Info-iOS.plist";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Inventory uses the camera to scan barcodes and QR codes, and to take item photos.";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Inventory adds photos you choose to your items.";
-				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphone*]" = YES;
-				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphone*]" = YES;
-				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*]" = YES;
-				"INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				"INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-				);
-				SDKROOT = auto;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
-				SUPPORTS_MACCATALYST = NO;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Inventory/Inventory.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
@@ -423,17 +431,37 @@
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Inventory connects to your Zebra ring scanner over Bluetooth.";
+				"INFOPLIST_FILE[sdk=iphone*]" = "Inventory/Info-iOS.plist";
+				"INFOPLIST_FILE[sdk=macosx*]" = "Inventory/Info-Mac.plist";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Inventory uses Bluetooth to scan codes with your Zebra scanner and print labels with your SUPVAN printer.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Inventory uses the camera to scan barcodes and QR codes, and to take item photos.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Inventory adds photos you choose to your items.";
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphone*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphone*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*]" = YES;
+				"INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				"INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INVENTORY_CLOUD_ENVIRONMENT = Development;
+				INVENTORY_PUSH_ENVIRONMENT = development;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.Foundation.Inventory;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -442,28 +470,8 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				INVENTORY_CLOUD_ENVIRONMENT = Production;
-				INVENTORY_PUSH_ENVIRONMENT = production;
-				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Inventory/Inventory.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Inventory/Inventory-iOS.entitlements";
-				"INFOPLIST_FILE[sdk=macosx*]" = "Inventory/Info-Mac.plist";
-				"INFOPLIST_FILE[sdk=iphone*]" = "Inventory/Info-iOS.plist";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Inventory uses the camera to scan barcodes and QR codes, and to take item photos.";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Inventory adds photos you choose to your items.";
-				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphone*]" = YES;
-				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphone*]" = YES;
-				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*]" = YES;
-				"INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				"INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-				);
-				SDKROOT = auto;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
-				SUPPORTS_MACCATALYST = NO;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Inventory/Inventory.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
@@ -472,17 +480,37 @@
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Inventory connects to your Zebra ring scanner over Bluetooth.";
+				"INFOPLIST_FILE[sdk=iphone*]" = "Inventory/Info-iOS.plist";
+				"INFOPLIST_FILE[sdk=macosx*]" = "Inventory/Info-Mac.plist";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Inventory uses Bluetooth to scan codes with your Zebra scanner and print labels with your SUPVAN printer.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Inventory uses the camera to scan barcodes and QR codes, and to take item photos.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Inventory adds photos you choose to your items.";
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphone*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphone*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*]" = YES;
+				"INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				"INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INVENTORY_CLOUD_ENVIRONMENT = Production;
+				INVENTORY_PUSH_ENVIRONMENT = production;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.Foundation.Inventory;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};

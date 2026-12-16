@@ -133,10 +133,38 @@ final class TaxonomyNode: Identifiable {
 enum Taxonomy {
     /// Top-level classifications (see TaxonomyCatalog.swift).
     static let roots: [TaxonomyNode] = {
-        let roots = TaxonomyCatalog.roots
+        var roots = TaxonomyCatalog.roots
+        roots.append(testNode(covering: roots))
         roots.forEach { $0.assignIDs(prefix: "") }
         return roots
     }()
+
+    // MARK: Test type
+
+    /// Slug of the Test type. Pickers only offer it to an item the Test preset
+    /// made (see ItemDetailView's codeword); it exists in every build.
+    static let testID = "test"
+
+    /// One type that carries every field in the catalog, for checking how a fully
+    /// filled item renders in the list, panel and label.
+    private static func testNode(covering roots: [TaxonomyNode]) -> TaxonomyNode {
+        var fieldIDs = Set<String>(), labelIDs = Set<String>()
+        var fields: [FieldSpec] = [], labels: [String] = []
+        func visit(_ node: TaxonomyNode) {
+            fields += node.fields.filter { fieldIDs.insert($0.id).inserted }
+            labels += node.labelFields.filter { labelIDs.insert($0).inserted }
+            node.children.forEach(visit)
+        }
+        roots.forEach(visit)
+        return TaxonomyNode("Test", .sf("testtube.2"), fields: fields, labelFields: labels, children: [])
+    }
+
+    /// The Test preset: every field of the Test type holds "test", whatever its
+    /// kind, numbers and choices included.
+    static func testAttributes() -> [String: String] {
+        Dictionary((node(id: testID)?.allFields ?? []).map { ($0.id, "test") },
+                   uniquingKeysWith: { first, _ in first })
+    }
 
     private static let index: [String: TaxonomyNode] = {
         var map: [String: TaxonomyNode] = [:]
@@ -147,6 +175,15 @@ enum Taxonomy {
 
     static func node(id: String?) -> TaxonomyNode? {
         id.flatMap { index[$0] }
+    }
+
+    /// Whether this classification is the Test type.
+    static func isTest(_ id: String?) -> Bool { id == testID }
+
+    /// Top-level choices for a picker. Test is only offered to an item that is
+    /// already a test object (set by the Test preset in New Item Setup).
+    static func pickableRoots(current: String?) -> [TaxonomyNode] {
+        isTest(current) ? roots : roots.filter { !isTest($0.id) }
     }
 }
 

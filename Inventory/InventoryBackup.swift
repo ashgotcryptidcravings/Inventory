@@ -13,9 +13,10 @@ struct InventoryBackup: Codable, FileDocument {
 
     static var readableContentTypes: [UTType] { [.json] }
 
+    /// Every saved item except test objects, which stay on this device.
     init(store: InventoryStore) throws {
         version = 1
-        entries = try store.items.map { item in
+        entries = try store.items.filter { !Taxonomy.isTest($0.classification) }.map { item in
             let photo = item.hasImage ? try Data(contentsOf: store.imageURL(for: item.id), options: .mappedIfSafe) : nil
             return Entry(item: item, photo: photo)
         }
@@ -55,7 +56,8 @@ struct InventoryBackup: Codable, FileDocument {
         var codes = Set(items.compactMap(\.barcode))
         return entries.filter { entry in
             let item = entry.item
-            guard !ids.contains(item.id) else { return false }
+            // Test objects from an older backup are never imported.
+            guard !ids.contains(item.id), !Taxonomy.isTest(item.classification) else { return false }
             if let code = item.barcode?.trimmingCharacters(in: .whitespacesAndNewlines),
                !code.isEmpty, !codes.insert(code).inserted { return false }
             ids.insert(item.id)
@@ -101,6 +103,132 @@ private struct BackupDropTarget: ViewModifier {
                 }
                 return true
             }
+    }
+}
+#endif
+
+// MARK: - Sharing
+
+extension InventoryBackup {
+    /// Private temporary folder for the file handed to AirDrop, Files or Mail.
+    /// Cleared before each export and once sharing finishes.
+    static var sharingFolder: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("Inventory Export", isDirectory: true)
+    }
+
+    /// Writes the backup as a dated JSON file that Import Backup accepts.
+    func writeForSharing(on date: Date = Date()) throws -> URL {
+        Self.removeSharedFiles()
+        try FileManager.default.createDirectory(at: Self.sharingFolder, withIntermediateDirectories: true)
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let url = Self.sharingFolder.appendingPathComponent("Inventory Backup \(formatter.string(from: date)).json")
+        #if os(iOS)
+        let options: Data.WritingOptions = [.atomic, .completeFileProtection]
+        #else
+        let options: Data.WritingOptions = [.atomic]
+        #endif
+        try JSONEncoder().encode(self).write(to: url, options: options)
+        return url
+    }
+
+    static func removeSharedFiles() {
+        try? FileManager.default.removeItem(at: sharingFolder)
+    }
+}
+
+#if os(iOS)
+import UIKit
+
+/// The system share sheet: AirDrop, Save to Files, Mail and other apps.
+enum BackupShareSheet {
+    /// Main thread. `finished` is called once, with whether an activity completed.
+    static func present(_ url: URL, finished: @escaping (Bool, Error?) -> Void) {
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+        guard var top = window?.rootViewController else {
+            finished(false, SharingProblem("Could not open the share sheet. Try again."))
+            return
+        }
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, completed, _, error in finished(completed, error) }
+        if let popover = controller.popoverPresentationController {   // iPad
+            popover.sourceView = top.view
+            popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+        top.present(controller, animated: true)
+    }
+}
+#else
+import AppKit
+
+/// The Mac share menu, anchored to the export button, with Save to File added
+/// at the top because the system menu has no save option.
+final class BackupSharePicker: NSObject, ObservableObject, NSSharingServicePickerDelegate, NSSharingServiceDelegate {
+    enum Outcome { case shared, save, cancelled, failed(Error) }
+
+    fileprivate weak var anchor: NSView?
+    private var finished: ((Outcome) -> Void)?
+
+    /// Main thread. `finished` is called once.
+    func show(_ url: URL, finished: @escaping (Outcome) -> Void) {
+        guard let anchor = anchor, anchor.window != nil else {
+            finished(.failed(SharingProblem("Could not open the share menu. Try again.")))
+            return
+        }
+        self.finished = finished
+        let picker = NSSharingServicePicker(items: [url])
+        picker.delegate = self
+        picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+    }
+
+    private func finish(_ outcome: Outcome) {
+        let callback = finished
+        finished = nil
+        callback?(outcome)
+    }
+
+    func sharingServicePicker(_ picker: NSSharingServicePicker, sharingServicesForItems items: [Any],
+                              proposedSharingServices proposed: [NSSharingService]) -> [NSSharingService] {
+        let image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil) ?? NSImage()
+        let save = NSSharingService(title: "Save to File…", image: image, alternateImage: nil) { [weak self] in
+            self?.finish(.save)
+        }
+        return [save] + proposed
+    }
+
+    func sharingServicePicker(_ picker: NSSharingServicePicker, delegateFor sharingService: NSSharingService) -> NSSharingServiceDelegate? {
+        self
+    }
+
+    func sharingServicePicker(_ picker: NSSharingServicePicker, didChoose service: NSSharingService?) {
+        if service == nil { finish(.cancelled) }
+    }
+
+    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
+        finish(.shared)
+    }
+
+    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: Error) {
+        if (error as? CocoaError)?.code == .userCancelled { finish(.cancelled) } else { finish(.failed(error)) }
+    }
+
+    /// Place behind the export button so the menu opens next to it.
+    struct Anchor: NSViewRepresentable {
+        let picker: BackupSharePicker
+        func makeNSView(context: Context) -> NSView {
+            let view = NSView()
+            picker.anchor = view
+            return view
+        }
+        func updateNSView(_ nsView: NSView, context: Context) { picker.anchor = nsView }
     }
 }
 #endif

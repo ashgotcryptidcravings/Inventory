@@ -63,6 +63,11 @@ enum CodeRenderer {
         return result
     }
 
+    /// Whether `code` can be drawn as `kind` itself, without a fallback.
+    static func canDraw(_ code: String, as kind: CodeKind) -> Bool {
+        image(for: code, kind: kind)?.kind == kind
+    }
+
     private static func draw(_ code: String, _ kind: CodeKind) -> (image: CGImage, kind: CodeKind)? {
         guard !code.isEmpty else { return nil }
         if let image = render(code, kind) { return (image, kind) }
@@ -129,6 +134,33 @@ enum RetailCode {
     static func checkDigit(for data: [Int]) -> Int {
         let sum = data.reversed().enumerated().reduce(0) { $0 + $1.element * ($1.offset % 2 == 0 ? 3 : 1) }
         return (10 - sum % 10) % 10
+    }
+
+    /// Spells letters as their alphabet positions (A = 1 … Z = 26) for a digits-only
+    /// symbology: as many whole letters as fit its data digits, left-padded with
+    /// zeros, then the check digit. TESTIDENTIFIER becomes 205192094514… for
+    /// EAN-13 (TESTIDEN), 02051920945… for UPC-A (TESTIDE) and 2051920… for
+    /// EAN-8 (TEST). Display only: used to draw test objects' codes.
+    static func spelled(_ text: String, for kind: CodeKind) -> (code: String, letters: String)? {
+        let capacity: Int
+        switch kind {
+        case .ean13: capacity = 12
+        case .upcA: capacity = 11
+        case .ean8: capacity = 7
+        default: return nil
+        }
+        var digits = "", letters = ""
+        for ch in text.uppercased() {
+            guard let ascii = ch.asciiValue, (65...90).contains(ascii) else { continue }
+            let value = String(Int(ascii) - 64)
+            guard digits.count + value.count <= capacity else { break }
+            digits += value
+            letters.append(ch)
+        }
+        guard !letters.isEmpty else { return nil }
+        let data = String(repeating: "0", count: capacity - digits.count) + digits
+        let check = checkDigit(for: data.compactMap(\.wholeNumberValue))
+        return (data + String(check), letters)
     }
 
     static func ean13Modules(_ code: String) -> [Bool]? {

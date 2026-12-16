@@ -262,7 +262,7 @@ struct BLEPairingSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Experimental: in this mode the RS5100 uses Zebra's private Bluetooth LE protocol, which isn't documented. Bluetooth Classic is recommended.", systemImage: "flask")
+            Label("Experimental: in this mode the RS5100 uses Zebra's private Bluetooth LE protocol, which isn't documented. Bluetooth Classic is recommended.", systemImage: "testtube.2")
                 .foregroundColor(.orange)
                 .fixedSize(horizontal: false, vertical: true)
             Text("1. On the scanner, scan **SSI Bluetooth Low Energy** (Configuration Barcodes › Common).\n2. Click Search, then choose the scanner. Accept the pairing request if macOS shows one.\n3. Scan **Host Trigger Event Mode Disabled**.")

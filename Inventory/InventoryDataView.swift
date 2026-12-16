@@ -22,6 +22,8 @@ struct InventoryDataView: View {
     @State private var selection: InventoryInvitation?
     #if os(iOS)
     @State private var sharing: InventorySharingSheet?
+    #else
+    @StateObject private var sharePicker = BackupSharePicker()
     #endif
 
     var body: some View {
@@ -37,7 +39,7 @@ struct InventoryDataView: View {
                     }
                 }
                 Section("Notifications") {
-                    Toggle("New items from other devices", isOn: Binding(
+                    Toggle("New, missing and out-of-stock items from other devices", isOn: Binding(
                         get: { alerts },
                         set: { enabled in
                             guard enabled else { alerts = false; return }
@@ -49,14 +51,17 @@ struct InventoryDataView: View {
                         }
                     ))
                 }
-                Section("Backup • \(store.items.count) items") {
+                Section("Backup • \(store.items.filter { !Taxonomy.isTest($0.classification) }.count) items") {
                     Button { exportBackup() } label: { Label("Export All Items…", systemImage: "square.and.arrow.up") }
+                        #if os(macOS)
+                        .background(BackupSharePicker.Anchor(picker: sharePicker))
+                        #endif
                     Button(action: chooseBackup) { Label("Import Backup…", systemImage: "square.and.arrow.down") }
                     #if os(macOS)
                     Text("Drop a .json backup here or onto the inventory grid.")
                         .font(.footnote).foregroundColor(.secondary)
                     #endif
-                    Text("The JSON file includes all saved items, codes, attributes and photos. Keep it private. Imports skip existing items and codes.")
+                    Text("Export shares one JSON file by AirDrop or saves it to a file. It includes all saved items, codes, attributes, stock status and photos, but not test items. Keep it private. Imports skip existing items and codes.")
                         .font(.footnote).foregroundColor(.secondary)
                 }
                 #if DEBUG && os(macOS)
@@ -181,11 +186,34 @@ struct InventoryDataView: View {
         }
     }
 
+    /// Writes the backup off the main thread, then opens the share sheet or menu.
     private func exportBackup() {
-        do {
-            export = try InventoryBackup(store: store)
-            exporting = true
-        } catch { message = error.localizedDescription }
+        perform {
+            let backup = try InventoryBackup(store: store)
+            let url = try await Task.detached { try backup.writeForSharing() }.value
+            #if os(iOS)
+            BackupShareSheet.present(url) { completed, error in
+                InventoryBackup.removeSharedFiles()
+                if let error = error { message = error.localizedDescription }
+                else if completed { message = "Backup exported." }
+            }
+            #else
+            sharePicker.show(url) { outcome in
+                // AirDrop can still be reading a shared file; the next export clears it.
+                switch outcome {
+                case .save:
+                    InventoryBackup.removeSharedFiles()
+                    export = backup
+                    exporting = true
+                case .shared: message = "Backup exported."
+                case .cancelled: InventoryBackup.removeSharedFiles()
+                case .failed(let error):
+                    InventoryBackup.removeSharedFiles()
+                    message = error.localizedDescription
+                }
+            }
+            #endif
+        }
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {
@@ -204,7 +232,7 @@ extension CloudSync.Status {
         switch self {
         case .off: return "icloud.slash"
         case .noAccount: return "person.crop.circle.badge.exclamationmark"
-        case .syncing: return "arrow.triangle.2.circlepath.icloud"
+        case .syncing: return "arrow.triangle.2.circlepath"
         case .upToDate: return "checkmark.icloud"
         case .failed: return "exclamationmark.icloud"
         }

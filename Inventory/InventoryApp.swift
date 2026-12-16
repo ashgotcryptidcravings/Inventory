@@ -5,6 +5,7 @@ import UserNotifications
 @main
 struct InventoryApp: App {
     @StateObject private var store: InventoryStore
+    @StateObject private var printer = PrintCenter()
     @StateObject private var scanner = ScannerManager()
     @StateObject private var sync: CloudSync
     @Environment(\.scenePhase) private var scenePhase
@@ -24,27 +25,24 @@ struct InventoryApp: App {
 
     var body: some Scene {
         WindowGroup {
-            #if os(macOS)
-            ContentView()
-                .environmentObject(store)
-                .environmentObject(scanner)
-                .environmentObject(sync)
-                .frame(minWidth: 900, minHeight: 560)
-                .preferredColorScheme(.dark)
-            #else
-            NavigationStack {
+            NavigationStackIfNeeded {
                 ContentView()
+                    #if os(iOS)
                     .navigationTitle("Inventory")
                     .navigationBarTitleDisplayMode(.inline)
+                    #endif
             }
+            .environmentObject(printer)
             .environmentObject(store)
             .environmentObject(scanner)
             .environmentObject(sync)
             .preferredColorScheme(.dark)
+            #if os(macOS)
+            .frame(minWidth: 900, minHeight: 590)
             #endif
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { sync.syncNow() }
+            sync.phaseChanged(phase)
         }
         .commands {
             CommandMenu("Scanner") {

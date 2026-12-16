@@ -7,6 +7,8 @@ import UIKit
 /// Preview, print and export a 40 × 30 mm sticker for one item.
 struct LabelSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var center: PrintCenter
+    @EnvironmentObject private var store: InventoryStore
     let item: InventoryItem
 
     /// The label printer's resolution. Bars are sized in whole dots of it.
@@ -76,6 +78,13 @@ struct LabelSheet: View {
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            Button {
+                center.enqueue(LabelJob(item: item, store: store))
+                dismiss()
+            } label: {
+                Label("Add to Queue", systemImage: "text.badge.plus")
+            }
+            .buttonStyle(.bordered)
             actions
         }
     }
@@ -113,7 +122,8 @@ struct LabelSheet: View {
         operation.showsPrintPanel = true
         operation.showsProgressPanel = true
         operation.printPanel.options.formUnion([.showsPaperSize, .showsOrientation, .showsScaling, .showsPreview])
-        operation.run()
+        let job = LabelJob(item: item, store: store)
+        if operation.run() { center.completed(job, on: operation.printInfo.printer.name) }
     }
 
     private func savePDF() {
@@ -173,7 +183,10 @@ struct LabelSheet: View {
         let controller = UIPrintInteractionController.shared
         controller.printInfo = info
         controller.printingItem = data
-        controller.present(animated: true)
+        let job = LabelJob(item: item, store: store)
+        controller.present(animated: true) { _, completed, _ in
+            if completed { center.completed(job, on: "System Print") }
+        }
     }
     #endif
 }

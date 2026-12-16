@@ -3,8 +3,18 @@ import SwiftUI
 /// Pick an item's classification (Category › Subcategory › Type…) and fill in
 /// the fields that classification brings (e.g. Strain and Genre for a Cartridge).
 struct ClassificationEditor: View {
+    enum Style {
+        /// Compact system menus, one per level (the full edit form).
+        case menus
+        /// Tappable tiles that drill down a level at a time (New Item Setup).
+        case tiles
+    }
+
     @Binding var classification: String?
     @Binding var attributes: [String: String]?
+    var style: Style = .menus
+    /// Tile and breadcrumb color, so New Item Setup can theme it.
+    var accent: Color = .accentColor
 
     private var node: TaxonomyNode? { Taxonomy.node(id: classification) }
 
@@ -12,7 +22,7 @@ struct ClassificationEditor: View {
     private var levels: [(options: [TaxonomyNode], selected: TaxonomyNode?)] {
         let path = node?.path ?? []
         var result: [(options: [TaxonomyNode], selected: TaxonomyNode?)] = []
-        var options = Taxonomy.roots
+        var options = Taxonomy.pickableRoots(current: classification)
         var depth = 0
         while !options.isEmpty {
             let selected = depth < path.count ? path[depth] : nil
@@ -28,12 +38,17 @@ struct ClassificationEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Cascading pickers
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 10, alignment: .leading)],
-                      alignment: .leading, spacing: 10) {
-                ForEach(Array(levels.enumerated()), id: \.offset) { depth, level in
-                    levelPicker(depth: depth, options: level.options, selected: level.selected)
+            switch style {
+            case .menus:
+                // Cascading pickers
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 10, alignment: .leading)],
+                          alignment: .leading, spacing: 10) {
+                    ForEach(Array(levels.enumerated()), id: \.offset) { depth, level in
+                        levelPicker(depth: depth, options: level.options, selected: level.selected)
+                    }
                 }
+            case .tiles:
+                tileBrowser
             }
 
             // Fields of the chosen classification
@@ -54,15 +69,20 @@ struct ClassificationEditor: View {
 
     // MARK: - Classification pickers
 
+    /// Every classification change goes through here.
+    private func choose(_ id: String?) {
+        classification = id
+    }
+
     private func levelPicker(depth: Int, options: [TaxonomyNode], selected: TaxonomyNode?) -> some View {
         let binding = Binding<String>(
             get: { selected?.id ?? "" },
             set: { id in
                 if id.isEmpty {
                     // Clearing a level keeps the level above it.
-                    classification = depth == 0 ? nil : node?.path[depth - 1].id
+                    choose(depth == 0 ? nil : node?.path[depth - 1].id)
                 } else {
-                    classification = id
+                    choose(id)
                 }
             })
         return Picker(selection: binding) {
@@ -76,7 +96,68 @@ struct ClassificationEditor: View {
             EmptyView()
         }
         .labelsHidden()
-        .inventoryFieldBox()
+        .pickerStyle(.menu)
+        .fixedSize()
+    }
+
+    // MARK: - Tiles
+
+    /// Chosen levels as a breadcrumb of capsules (tap one to choose again from
+    /// there), then tiles for the next level down.
+    @ViewBuilder private var tileBrowser: some View {
+        let path = node?.path ?? []
+        if !path.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(Array(path.enumerated()), id: \.offset) { depth, step in
+                    if depth > 0 {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.4))
+                    }
+                    Button { withAnimation(.easeOut(duration: 0.2)) { choose(depth == 0 ? nil : path[depth - 1].id) } } label: {
+                        Label(step.name, systemImage: step.effectiveGlyph?.symbolName ?? "circle")
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(accent.opacity(depth == path.count - 1 ? 1 : 0.35)))
+                            .foregroundColor(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Choose a different \(depth == 0 ? "category" : "type")")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        let options = node?.children ?? Taxonomy.pickableRoots(current: classification)
+        if !options.isEmpty {
+            Text(path.isEmpty ? "Category" : "Narrow it down (optional)")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white.opacity(0.6))
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 10)], spacing: 10) {
+                ForEach(options) { option in
+                    Button { withAnimation(.easeOut(duration: 0.2)) { choose(option.id) } } label: {
+                        VStack(spacing: 8) {
+                            Image(systemName: (option.glyph ?? option.effectiveGlyph)?.symbolName ?? "circle")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 42, height: 42)
+                                .background(Circle().fill(accent.opacity(0.85)))
+                            Text(option.name)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.white)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 92)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.fieldBackground))
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     // MARK: - Field editors
@@ -94,6 +175,18 @@ struct ClassificationEditor: View {
 
     @ViewBuilder
     private func editor(for field: FieldSpec) -> some View {
+        if Taxonomy.isTest(classification) {
+            // Test objects take free text in every field, numbers and choices included.
+            TextField(field.label, text: value(field.id))
+                .textFieldStyle(.plain)
+                .inventoryFieldBox()
+        } else {
+            typedEditor(for: field)
+        }
+    }
+
+    @ViewBuilder
+    private func typedEditor(for field: FieldSpec) -> some View {
         switch field.kind {
         case .text(let placeholder):
             TextField(placeholder, text: value(field.id))
@@ -126,7 +219,8 @@ struct ClassificationEditor: View {
                 }
             } label: { EmptyView() }
             .labelsHidden()
-            .inventoryFieldBox()
+            .pickerStyle(.menu)
+            .fixedSize()
         }
     }
 

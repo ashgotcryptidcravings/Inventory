@@ -37,6 +37,8 @@ final class CloudSync: ObservableObject {
     private var running = false
     private var again = false
     private var timer: Timer?
+    private var foreground = false
+    private var retryAfter = Date.distantPast
     private var pushDebounce: DispatchWorkItem?
     private var observers: [AnyCancellable] = []
 
@@ -103,17 +105,30 @@ final class CloudSync: ObservableObject {
             .sink { [weak self] _ in Task { @MainActor in self?.syncNow() } }
             .store(in: &observers)
         // Fallback in case pushes aren't delivered.
-        timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 25, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            Task { @MainActor in self.syncNow() }
+            Task { @MainActor in
+                if self.foreground && !self.running { self.syncNow() }
+            }
         }
         syncNow()
+    }
+
+    func phaseChanged(_ phase: ScenePhase) {
+        foreground = phase == .active
+        if foreground || (phase == .background && (!state.pending.isEmpty || !state.pendingDeletes.isEmpty)) {
+            syncNow()
+        }
     }
 
     /// Queues a local edit and uploads it shortly (edits often come in bursts).
     private func record(_ change: InventoryStore.LocalChange) {
         switch change {
         case .saved(let id, let photoChanged):
+            // Test objects stay on this device.
+            if let item = store.items.first(where: { $0.id == id }), Taxonomy.isTest(item.classification) {
+                return
+            }
             state.pending.insert(id)
             if photoChanged { state.pendingPhotos.insert(id) }
             state.pendingDeletes.remove(id)
@@ -129,14 +144,15 @@ final class CloudSync: ObservableObject {
         pushDebounce?.cancel()
         let work = DispatchWorkItem { [weak self] in Task { @MainActor in self?.syncNow() } }
         pushDebounce = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120), execute: work)
     }
 
     // MARK: - Sync
 
     /// Pulls remote changes, then pushes local ones.
     func syncNow() {
-        guard let container = container else { return }
+        guard let container = container, Date() >= retryAfter else { return }
+        pushDebounce?.cancel()
         if running { again = true; return }
         running = true
         status = .syncing
@@ -172,7 +188,7 @@ final class CloudSync: ObservableObject {
     private var backgroundRequests: [UUID: (UIBackgroundFetchResult) -> Void] = [:]
 
     func backgroundSync(_ completion: @escaping (UIBackgroundFetchResult) -> Void) {
-        guard container != nil else { completion(.failed); return }
+        guard container != nil, Date() >= retryAfter else { completion(.failed); return }
         let id = UUID()
         backgroundRequests[id] = completion
         // A stalled network request must not outlive the background execution window.
@@ -277,12 +293,19 @@ final class CloudSync: ObservableObject {
         }
         let notify = token != nil && state.initialPullComplete == true
         var additions: [InventoryItem] = []
+        var flagged: [InventoryItem] = []
         var more = true
         while more {
             let page = try await database.recordZoneChanges(inZoneWith: zoneID, since: token, resultsLimit: 100)
             let records = try page.modificationResultsByID.values.map { try $0.get().record }
             for record in records {
-                if let added = try apply(record), notify { additions.append(added) }
+                let id = UUID(uuidString: record.recordID.recordName)
+                let before = id.flatMap { id in store.items.first { $0.id == id } }
+                let added = try apply(record)
+                guard notify else { continue }
+                if let added = added, !Taxonomy.isTest(added.classification) { additions.append(added) }
+                let after = id.flatMap { id in store.items.first { $0.id == id } }
+                if let change = Self.newlyFlagged(before: before, after: after) { flagged.append(change) }
             }
             for deletion in page.deletions {
                 guard let id = UUID(uuidString: deletion.recordID.recordName) else { continue }
@@ -305,6 +328,32 @@ final class CloudSync: ObservableObject {
             do { try await sendAlert(for: additions) }
             catch { sharingError = "Could not show a new item alert. Check notification settings." }
         }
+        if !flagged.isEmpty && UserDefaults.standard.bool(forKey: "newItemAlerts") {
+            do { try await sendStatusAlert(for: flagged) }
+            catch { sharingError = "Could not show a stock alert. Check notification settings." }
+        }
+    }
+
+    /// An existing item another device just marked missing or out of stock.
+    /// Self-echoes and unchanged statuses return nil, as do test objects.
+    nonisolated static func newlyFlagged(before: InventoryItem?, after: InventoryItem?) -> InventoryItem? {
+        guard let before = before, let after = after, after.itemStatus != nil,
+              after.status != before.status, !Taxonomy.isTest(after.classification) else { return nil }
+        return after
+    }
+
+    private func sendStatusAlert(for items: [InventoryItem]) async throws {
+        let content = UNMutableNotificationContent()
+        content.title = "Inventory"
+        if items.count == 1, let status = items[0].itemStatus {
+            let name = items[0].name.isEmpty ? "An item" : items[0].name
+            content.body = status == .missing ? "\(name) is missing" : "\(name) is out of stock"
+        } else {
+            content.body = "\(items.count) items marked missing or out of stock"
+        }
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        try await UNUserNotificationCenter.current().add(request)
     }
 
     private func sendAlert(for items: [InventoryItem]) async throws {
@@ -345,7 +394,14 @@ final class CloudSync: ObservableObject {
             if pending.isEmpty { return }
             for start in stride(from: 0, to: pending.count, by: 100) {
                 let ids = Set(pending.dropFirst(start).prefix(100))
-                let items = store.items.filter { ids.contains($0.id) && state.pending.contains($0.id) }
+                // Test objects never upload; drop any that were queued earlier.
+                for test in store.items where ids.contains(test.id) && Taxonomy.isTest(test.classification) {
+                    state.pending.remove(test.id)
+                    state.pendingPhotos.remove(test.id)
+                }
+                let items = store.items.filter {
+                    ids.contains($0.id) && state.pending.contains($0.id) && !Taxonomy.isTest($0.classification)
+                }
                 let saving = items.map { makeRecord(for: $0, includePhoto: state.pendingPhotos.contains($0.id)) }
                 let deleting = ids.intersection(state.pendingDeletes).map {
                     CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID)
@@ -426,6 +482,7 @@ final class CloudSync: ObservableObject {
         record["attributes"] = item.attributes.flatMap { try? JSONEncoder().encode($0) }
             .flatMap { String(data: $0, encoding: .utf8) }
         record["modifiedAt"] = item.modifiedAt ?? Date()
+        record["status"] = item.status
     }
 
     private static func item(from record: CKRecord, id: UUID) -> InventoryItem {
@@ -444,6 +501,7 @@ final class CloudSync: ObservableObject {
             .flatMap { $0.data(using: .utf8) }
             .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
         item.modifiedAt = record["modifiedAt"] as? Date
+        item.status = record["status"] as? String
         item.hasImage = record["photo"] != nil
         return item
     }
@@ -462,7 +520,8 @@ final class CloudSync: ObservableObject {
         let item = InventoryItem(name: "Schema sample", manufacturer: "Example", averageWorth: 1.5,
                                  stockAmount: 1, details: "Temporary", hasImage: true,
                                  barcode: "000123", codeType: "code128", classification: "other",
-                                 attributes: ["location": "Sample"], modifiedAt: Date())
+                                 attributes: ["location": "Sample"], modifiedAt: Date(),
+                                 status: ItemStatus.missing.rawValue)
         let id = CKRecord.ID(recordName: item.id.uuidString, zoneID: zone)
         let record = CKRecord(recordType: recordType, recordID: id)
         fill(record, from: item)
@@ -529,7 +588,8 @@ final class CloudSync: ObservableObject {
         case .networkUnavailable, .networkFailure:
             return .failed("Offline — changes will sync when you're back online.")
         case .serviceUnavailable, .requestRateLimited, .zoneBusy:
-            let wait = ckError.retryAfterSeconds ?? 30
+            let wait = max(1, ckError.retryAfterSeconds ?? 30)
+            retryAfter = Date().addingTimeInterval(wait)
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.syncNow() }
             return .failed("iCloud is busy; retrying in \(Int(wait)) s.")
         case .quotaExceeded:
@@ -559,6 +619,8 @@ final class CloudSync: ObservableObject {
 
 extension CloudSync.SyncState {
     mutating func enqueue(_ items: [InventoryItem]) {
+        // Test objects stay on this device.
+        let items = items.filter { !Taxonomy.isTest($0.classification) }
         let ids = items.map(\.id)
         pending.formUnion(ids)
         pendingPhotos.formUnion(items.filter(\.hasImage).map(\.id))
