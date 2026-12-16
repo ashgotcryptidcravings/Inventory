@@ -1,18 +1,10 @@
 import CloudKit
 import Combine
 import SwiftUI
+import UserNotifications
 
-/// Syncs the inventory through the user's private iCloud database (CloudKit).
-///
-/// * Each item is an "Item" record (record name = the item's UUID) in a custom
-///   "Inventory" zone; its photo is a CKAsset. Fields: see `fill(_:from:)`.
-/// * Local edits are queued (`pending`) and uploaded; only changed photos upload.
-/// * Remote changes are fetched incrementally with a zone change token.
-/// * Conflicts: the most recently modified version wins (`modifiedAt`).
-/// * Triggers: launch, app becoming active, CloudKit silent pushes, and a timer.
-///
-/// Requires the iCloud capability with CloudKit and the container below. Without
-/// it (e.g. unsigned builds) sync stays off and the app works locally.
+/// The owner writes to a private zone. Participants see that same zone in
+/// their shared database. Only one destination is active on a device.
 @MainActor
 final class CloudSync: ObservableObject {
     static let containerID = "iCloud.com.Foundation.Inventory"
@@ -28,9 +20,17 @@ final class CloudSync: ObservableObject {
     @Published private(set) var status: Status = .off("Starting…")
 
     private let store: InventoryStore
-    private var container: CKContainer?
-    private var database: CKDatabase? { container?.privateCloudDatabase }
-    private let zoneID = CKRecordZone.ID(zoneName: "Inventory", ownerName: CKCurrentUserDefaultName)
+    private(set) var container: CKContainer?
+    var isParticipant: Bool { state.sharedOwner != nil }
+    private var database: CKDatabase? {
+        isParticipant ? container?.sharedCloudDatabase : container?.privateCloudDatabase
+    }
+    private var zoneID: CKRecordZone.ID {
+        CKRecordZone.ID(zoneName: "Inventory", ownerName: state.sharedOwner ?? CKCurrentUserDefaultName)
+    }
+    @Published var invitation: InventoryInvitation?
+    @Published var sharingError: String?
+    private var requestedJoin: InventoryInvitation?
     private static let recordType = "Item"
 
     private var state = SyncState()
@@ -42,8 +42,11 @@ final class CloudSync: ObservableObject {
 
     // MARK: - Persistent sync state
 
-    private struct SyncState: Codable {
+    struct SyncState: Codable {
+        var account: String?
+        var sharedOwner: String?
         var changeToken: Data?
+        var initialPullComplete: Bool?
         var zoneReady = false
         var subscribed = false
         /// Items with local changes to upload.
@@ -56,43 +59,46 @@ final class CloudSync: ObservableObject {
         var systemFields: [UUID: Data] = [:]
     }
 
-    private var stateURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Inventory/CloudSyncState.json")
+    private var stateURL: URL { store.folder.appendingPathComponent("CloudSyncState.json") }
+
+    private func persist(_ value: SyncState) throws {
+        try JSONEncoder().encode(value).write(to: stateURL, options: .atomic)
     }
 
     private func saveState() {
-        if let data = try? JSONEncoder().encode(state) { try? data.write(to: stateURL, options: .atomic) }
+        do { try persist(state) }
+        catch { status = .failed(error.localizedDescription) }
     }
 
     // MARK: - Setup
 
-    init(store: InventoryStore) {
+    init(store: InventoryStore, enableCloud: Bool = true) {
         self.store = store
-        let firstRun = !FileManager.default.fileExists(atPath: stateURL.path)
-        if let data = try? Data(contentsOf: stateURL), let saved = try? JSONDecoder().decode(SyncState.self, from: data) {
-            state = saved
-        }
-        if firstRun {
-            // Upload everything this device already has; other devices merge in.
-            state.pending = Set(store.items.map(\.id))
-            state.pendingPhotos = Set(store.items.filter(\.hasImage).map(\.id))
+        if FileManager.default.fileExists(atPath: stateURL.path) {
+            do {
+                state = try JSONDecoder().decode(SyncState.self, from: Data(contentsOf: stateURL))
+                // Earlier builds persisted success even for failed subscription results.
+                if state.account == nil {
+                    state.subscribed = false
+                    state.zoneReady = false
+                }
+            } catch {
+                status = .off("Could not read the sync destination. Export a backup before resetting the app.")
+                return
+            }
+        } else {
+            state.enqueue(store.items)
             saveState()
         }
 
-        store.onLocalChange = { [weak self] change in
-            Task { @MainActor in self?.record(change) }
-        }
-
+        store.onLocalChange = { [weak self] change in self?.record(change) }
+        guard enableCloud else { return }
         guard Self.hasCloudKitEntitlement() else {
             status = .off("iCloud isn't set up for this build. Add the iCloud capability (CloudKit, container \(Self.containerID)) in Xcode › Signing & Capabilities.")
             return
         }
         container = CKContainer(identifier: Self.containerID)
 
-        NotificationCenter.default.publisher(for: .cloudKitChanged)
-            .sink { [weak self] _ in Task { @MainActor in self?.syncNow() } }
-            .store(in: &observers)
         NotificationCenter.default.publisher(for: .CKAccountChanged)
             .sink { [weak self] _ in Task { @MainActor in self?.syncNow() } }
             .store(in: &observers)
@@ -111,6 +117,8 @@ final class CloudSync: ObservableObject {
             state.pending.insert(id)
             if photoChanged { state.pendingPhotos.insert(id) }
             state.pendingDeletes.remove(id)
+        case .imported(let items):
+            state.enqueue(items)
         case .deleted(let id):
             state.pending.remove(id)
             state.pendingPhotos.remove(id)
@@ -128,46 +136,133 @@ final class CloudSync: ObservableObject {
 
     /// Pulls remote changes, then pushes local ones.
     func syncNow() {
-        guard container != nil else { return }
+        guard let container = container else { return }
         if running { again = true; return }
         running = true
         status = .syncing
+        let joining = requestedJoin
+        requestedJoin = nil
         Task { @MainActor in
             do {
-                if try await container!.accountStatus() == .available {
-                    try await prepare()
-                    try await pull()
-                    try await push()
-                    status = .upToDate(Date())
-                } else {
+                guard try await container.accountStatus() == .available else {
                     status = .noAccount
+                    if joining != nil { sharingError = "Sign in to iCloud and reopen the invitation." }
+                    finishRun()
+                    return
                 }
+                let account = try await checkedAccount(container)
+                if let joining = joining {
+                    try await join(joining, account: account, container: container)
+                }
+                try await prepare()
+                try await pull()
+                try await push()
+                try await subscribe()
+                try persist(state)
+                status = .upToDate(Date())
             } catch {
                 status = await handle(error)
+                if joining != nil { sharingError = error.localizedDescription }
             }
             finishRun()
         }
     }
 
+    #if os(iOS)
+    private var backgroundRequests: [UUID: (UIBackgroundFetchResult) -> Void] = [:]
+
+    func backgroundSync(_ completion: @escaping (UIBackgroundFetchResult) -> Void) {
+        guard container != nil else { completion(.failed); return }
+        let id = UUID()
+        backgroundRequests[id] = completion
+        // A stalled network request must not outlive the background execution window.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
+            self?.backgroundRequests.removeValue(forKey: id)?(.failed)
+        }
+        syncNow()
+    }
+    #endif
+
     private func finishRun() {
         running = false
-        if again { again = false; syncNow() }
+        if again { again = false; syncNow(); return }
+        #if os(iOS)
+        let result: UIBackgroundFetchResult
+        if case .upToDate = status { result = .newData } else { result = .failed }
+        let completions = backgroundRequests.values
+        backgroundRequests.removeAll()
+        completions.forEach { $0(result) }
+        #endif
     }
 
-    /// Creates the zone and the change subscription once.
+    func checkedAccount(_ container: CKContainer) async throws -> String {
+        let account = try await container.userRecordID().recordName
+        guard state.account == nil || state.account == account else {
+            throw SharingProblem("Sign back in to the original iCloud account to sync this inventory.")
+        }
+        state.account = account
+        try persist(state)
+        return account
+    }
+
+    func accept(_ invitation: InventoryInvitation) {
+        guard container != nil else {
+            sharingError = "CloudKit is unavailable in this build."
+            return
+        }
+        requestedJoin = invitation
+        syncNow()
+    }
+
+    /// Switch only between sync runs. Never replay private deletes, tokens or
+    /// record change tags into another person's zone.
+    private func join(_ invitation: InventoryInvitation, account: String, container: CKContainer) async throws {
+        let owner = invitation.zone.ownerName
+        guard invitation.zone.zoneName == "Inventory", owner != CKCurrentUserDefaultName,
+              owner != account, state.sharedOwner == nil || state.sharedOwner == owner else {
+            throw SharingProblem("This invitation cannot be used with the current inventory.")
+        }
+        if let metadata = invitation.metadata {
+            guard metadata.containerIdentifier == Self.containerID,
+                  metadata.share.recordID.recordName == CKRecordNameZoneWideShare,
+                  metadata.participantPermission == .readWrite else {
+                throw SharingProblem("Ask the owner for an editable Inventory invitation.")
+            }
+            if metadata.participantStatus != .accepted {
+                let result = try await container.accept([metadata])
+                guard let share = try result[metadata]?.get(), share.recordID.zoneID == invitation.zone else {
+                    throw SharingProblem("Unable to accept this invitation. Reopen the link to retry.")
+                }
+            }
+        }
+        let shared = container.sharedCloudDatabase
+        let share = try await shared.record(for: CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: invitation.zone))
+        guard (share as? CKShare)?.currentUserParticipant?.permission == .readWrite else {
+            throw SharingProblem("The owner must allow editing before you can combine inventories.")
+        }
+        guard !isParticipant else { return }
+        let next = SyncState.joining(owner: owner, account: account, items: store.items)
+        try persist(next)
+        state = next
+    }
+
     private func prepare() async throws {
         guard let database = database else { return }
-        if !state.zoneReady {
-            _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: zoneID)], deleting: [])
+        if !state.zoneReady && !isParticipant {
+            _ = try await database.save(CKRecordZone(zoneID: zoneID))
             state.zoneReady = true
             saveState()
         }
+    }
+
+    private func subscribe() async throws {
+        guard let database = database else { return }
         if !state.subscribed {
-            let subscription = CKDatabaseSubscription(subscriptionID: "inventory-changes")
+            let subscription = CKDatabaseSubscription(subscriptionID: isParticipant ? "inventory-shared-changes" : "inventory-changes")
             let info = CKSubscription.NotificationInfo()
-            info.shouldSendContentAvailable = true   // silent push
+            info.shouldSendContentAvailable = true
             subscription.notificationInfo = info
-            _ = try await database.modifySubscriptions(saving: [subscription], deleting: [])
+            _ = try await database.save(subscription)
             state.subscribed = true
             saveState()
         }
@@ -180,188 +275,120 @@ final class CloudSync: ObservableObject {
         var token = state.changeToken.flatMap {
             try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0)
         }
-        var moreComing = true
-        while moreComing {
-            let result = try await fetchChanges(database, since: token)
-            apply(result.changed, deleted: result.deleted)
-            token = result.token
-            moreComing = result.moreComing
-            state.changeToken = token.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
-            saveState()
-        }
-    }
-
-    private struct FetchResult {
-        var changed: [CKRecord] = []
-        var deleted: [CKRecord.ID] = []
-        var token: CKServerChangeToken?
-        var moreComing = false
-    }
-
-    private nonisolated func fetchChanges(_ database: CKDatabase, since token: CKServerChangeToken?) async throws -> FetchResult {
-        let zoneID = CKRecordZone.ID(zoneName: "Inventory", ownerName: CKCurrentUserDefaultName)
-        return try await withCheckedThrowingContinuation { continuation in
-            var result = FetchResult()
-            let config = CKFetchRecordZoneChangesOperation.ZoneConfiguration(previousServerChangeToken: token)
-            let operation = CKFetchRecordZoneChangesOperation(recordZoneIDs: [zoneID],
-                                                              configurationsByRecordZoneID: [zoneID: config])
-            operation.recordWasChangedBlock = { _, recordResult in
-                if case .success(let record) = recordResult { result.changed.append(record) }
+        let notify = token != nil && state.initialPullComplete == true
+        var additions: [InventoryItem] = []
+        var more = true
+        while more {
+            let page = try await database.recordZoneChanges(inZoneWith: zoneID, since: token, resultsLimit: 100)
+            let records = try page.modificationResultsByID.values.map { try $0.get().record }
+            for record in records {
+                if let added = try apply(record), notify { additions.append(added) }
             }
-            operation.recordWithIDWasDeletedBlock = { id, _ in result.deleted.append(id) }
-            operation.recordZoneChangeTokensUpdatedBlock = { _, newToken, _ in result.token = newToken }
-            operation.recordZoneFetchResultBlock = { _, zoneResult in
-                if case .success(let info) = zoneResult {
-                    result.token = info.serverChangeToken
-                    result.moreComing = info.moreComing
+            for deletion in page.deletions {
+                guard let id = UUID(uuidString: deletion.recordID.recordName) else { continue }
+                state.systemFields.removeValue(forKey: id)
+                // A local restore can race an older deletion in the change feed.
+                if state.pending.contains(id) {
+                    state.pendingPhotos.insert(id)
+                    continue
                 }
+                try store.applyRemoteDeletion(id)
+                state.pendingDeletes.remove(id)
             }
-            operation.fetchRecordZoneChangesResultBlock = { outcome in
-                switch outcome {
-                case .success: continuation.resume(returning: result)
-                case .failure(let error): continuation.resume(throwing: error)
-                }
-            }
-            operation.qualityOfService = .userInitiated
-            database.add(operation)
+            token = page.changeToken
+            state.initialPullComplete = !page.moreComing
+            more = page.moreComing
+            state.changeToken = try NSKeyedArchiver.archivedData(withRootObject: page.changeToken, requiringSecureCoding: true)
+            try persist(state)
+        }
+        if !additions.isEmpty && UserDefaults.standard.bool(forKey: "newItemAlerts") {
+            do { try await sendAlert(for: additions) }
+            catch { sharingError = "Could not show a new item alert. Check notification settings." }
         }
     }
 
-    /// Applies remote changes, keeping local edits that are newer.
-    private func apply(_ records: [CKRecord], deleted: [CKRecord.ID]) {
-        for record in records {
-            guard let id = UUID(uuidString: record.recordID.recordName) else { continue }
-            state.systemFields[id] = Self.systemFields(of: record)
-            let remote = Self.item(from: record, id: id)
-            if state.pending.contains(id),
-               let local = store.items.first(where: { $0.id == id }),
-               (local.modifiedAt ?? .distantPast) > (remote.modifiedAt ?? .distantPast) {
-                continue   // our newer edit will be uploaded
-            }
-            state.pending.remove(id)
-            state.pendingPhotos.remove(id)
-            let photo: URL?? = (record["photo"] as? CKAsset)?.fileURL.map { .some($0) } ?? .some(nil)
-            store.applyRemote(remote, photo: photo)
+    private func sendAlert(for items: [InventoryItem]) async throws {
+        let content = UNMutableNotificationContent()
+        content.title = "Inventory"
+        content.body = items.count > 1 ? "\(items.count) new items added"
+            : items[0].name.isEmpty ? "New item added" : "\(items[0].name) was added"
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        try await UNUserNotificationCenter.current().add(request)
+    }
+
+    /// Only an insertion learned from the server is eligible for an alert.
+    @discardableResult
+    func apply(_ record: CKRecord) throws -> InventoryItem? {
+        guard record.recordType == Self.recordType,
+              let id = UUID(uuidString: record.recordID.recordName),
+              !state.pendingDeletes.contains(id) else { return nil }
+        let remote = Self.item(from: record, id: id)
+        state.systemFields[id] = Self.systemFields(of: record)
+        let existing = store.items.first(where: { $0.id == id })
+        if state.pending.contains(id), let local = existing,
+           (local.modifiedAt ?? .distantPast) > (remote.modifiedAt ?? .distantPast) {
+            return nil
         }
-        for recordID in deleted {
-            guard let id = UUID(uuidString: recordID.recordName) else { continue }
-            state.systemFields.removeValue(forKey: id)
-            state.pending.remove(id)
-            state.pendingPhotos.remove(id)
-            store.applyRemoteDeletion(id)
-        }
-        saveState()
+        try store.applyRemote(remote, photo: (record["photo"] as? CKAsset)?.fileURL)
+        state.pending.remove(id)
+        state.pendingPhotos.remove(id)
+        return existing == nil ? remote : nil
     }
 
     // MARK: Push
 
     private func push() async throws {
         guard let database = database else { return }
-        // A couple of rounds: conflicts are resolved and retried in the next round.
         for _ in 0..<3 {
-            let saving = state.pending.compactMap { id -> CKRecord? in
-                guard let item = store.items.first(where: { $0.id == id }) else {
-                    state.pending.remove(id)
-                    return nil
+            let pending = Array(state.pending.union(state.pendingDeletes))
+            if pending.isEmpty { return }
+            for start in stride(from: 0, to: pending.count, by: 100) {
+                let ids = Set(pending.dropFirst(start).prefix(100))
+                let items = store.items.filter { ids.contains($0.id) && state.pending.contains($0.id) }
+                let saving = items.map { makeRecord(for: $0, includePhoto: state.pendingPhotos.contains($0.id)) }
+                let deleting = ids.intersection(state.pendingDeletes).map {
+                    CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID)
                 }
-                return makeRecord(for: item, includePhoto: state.pendingPhotos.contains(id))
-            }
-            let deleting = state.pendingDeletes.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) }
-            guard !saving.isEmpty || !deleting.isEmpty else { return }
-
-            // CloudKit takes up to 400 records per request.
-            var conflicts = false
-            for start in stride(from: 0, to: max(saving.count, deleting.count), by: 200) {
-                let saveChunk = Array(saving.dropFirst(start).prefix(200))
-                let deleteChunk = Array(deleting.dropFirst(start).prefix(200))
-                conflicts = try await modify(database, saving: saveChunk, deleting: deleteChunk) || conflicts
-            }
-            saveState()
-            if !conflicts { return }
-        }
-    }
-
-    /// Uploads one batch. Returns true if some records hit a conflict and need another round.
-    private func modify(_ database: CKDatabase, saving: [CKRecord], deleting: [CKRecord.ID]) async throws -> Bool {
-        let outcome = try await runModify(database, saving: saving, deleting: deleting)
-        var conflicts = false
-        for record in outcome.saved {
-            guard let id = UUID(uuidString: record.recordID.recordName) else { continue }
-            state.systemFields[id] = Self.systemFields(of: record)
-            state.pending.remove(id)
-            state.pendingPhotos.remove(id)
-        }
-        for (recordID, error) in outcome.failedSaves {
-            guard let id = UUID(uuidString: recordID.recordName) else { continue }
-            if resolveConflict(error, id: id) { conflicts = true }
-        }
-        for recordID in outcome.deleted {
-            guard let id = UUID(uuidString: recordID.recordName) else { continue }
-            state.pendingDeletes.remove(id)
-            state.systemFields.removeValue(forKey: id)
-        }
-        return conflicts
-    }
-
-    private struct ModifyOutcome {
-        var saved: [CKRecord] = []
-        var failedSaves: [(CKRecord.ID, Error)] = []
-        var deleted: [CKRecord.ID] = []
-    }
-
-    /// Runs the operation, collecting every per-record result before returning.
-    /// (The callbacks arrive one after another on the operation's queue.)
-    private nonisolated func runModify(_ database: CKDatabase, saving: [CKRecord],
-                                       deleting: [CKRecord.ID]) async throws -> ModifyOutcome {
-        try await withCheckedThrowingContinuation { continuation in
-            var outcome = ModifyOutcome()
-            let operation = CKModifyRecordsOperation(recordsToSave: saving, recordIDsToDelete: deleting)
-            operation.savePolicy = .changedKeys
-            operation.isAtomic = false
-            operation.perRecordSaveBlock = { recordID, result in
-                switch result {
-                case .success(let record): outcome.saved.append(record)
-                case .failure(let error): outcome.failedSaves.append((recordID, error))
+                guard !saving.isEmpty || !deleting.isEmpty else { continue }
+                let result = try await database.modifyRecords(saving: saving, deleting: deleting,
+                                                              savePolicy: .ifServerRecordUnchanged, atomically: false)
+                var failure: Error?
+                for (item, record) in zip(items, saving) {
+                    do {
+                        guard let saved = try result.saveResults[record.recordID]?.get() else {
+                            throw SharingProblem("iCloud did not confirm a save.")
+                        }
+                        state.systemFields[item.id] = Self.systemFields(of: saved)
+                        // Don't acknowledge an edit made during this request.
+                        if store.items.first(where: { $0.id == item.id }) == item {
+                            state.pending.remove(item.id)
+                            state.pendingPhotos.remove(item.id)
+                        }
+                    } catch let error as CKError where error.code == .serverRecordChanged {
+                        try apply(try await database.record(for: record.recordID))
+                    } catch { failure = error }
                 }
-            }
-            operation.perRecordDeleteBlock = { recordID, result in
-                // Already gone counts as deleted.
-                if case .failure(let error) = result, (error as? CKError)?.code != .unknownItem { return }
-                outcome.deleted.append(recordID)
-            }
-            operation.modifyRecordsResultBlock = { result in
-                switch result {
-                case .success:
-                    continuation.resume(returning: outcome)
-                case .failure(let error):
-                    // Per-record failures were collected above.
-                    if (error as? CKError)?.code == .partialFailure {
-                        continuation.resume(returning: outcome)
-                    } else {
-                        continuation.resume(throwing: error)
-                    }
+                for recordID in deleting {
+                    guard let id = UUID(uuidString: recordID.recordName) else { continue }
+                    do {
+                        guard let outcome = result.deleteResults[recordID] else {
+                            throw SharingProblem("iCloud did not confirm a deletion.")
+                        }
+                        try outcome.get()
+                    } catch let error as CKError where error.code == .unknownItem {
+                        // Already deleted.
+                    } catch { failure = error; continue }
+                    state.pendingDeletes.remove(id)
+                    state.systemFields.removeValue(forKey: id)
                 }
+                try persist(state)
+                if let failure = failure { throw failure }
             }
-            operation.qualityOfService = .userInitiated
-            database.add(operation)
         }
-    }
-
-    /// A save conflict: the newer version wins. Returns true to retry the upload.
-    private func resolveConflict(_ error: Error, id: UUID) -> Bool {
-        guard let ckError = error as? CKError, ckError.code == .serverRecordChanged,
-              let server = ckError.serverRecord else { return false }
-        state.systemFields[id] = Self.systemFields(of: server)
-        let remote = Self.item(from: server, id: id)
-        let local = store.items.first { $0.id == id }
-        if let local = local, (local.modifiedAt ?? .distantPast) > (remote.modifiedAt ?? .distantPast) {
-            return true   // ours is newer: retry on top of the server's version
+        if !state.pending.isEmpty || !state.pendingDeletes.isEmpty {
+            throw SharingProblem("Some edits are still pending. Sync again to retry.")
         }
-        state.pending.remove(id)
-        state.pendingPhotos.remove(id)
-        let photo: URL?? = (server["photo"] as? CKAsset)?.fileURL.map { .some($0) } ?? .some(nil)
-        store.applyRemote(remote, photo: photo)
-        return false
     }
 
     // MARK: - Records ⇄ items
@@ -436,6 +463,9 @@ final class CloudSync: ObservableObject {
         case .notAuthenticated:
             return .noAccount
         case .zoneNotFound, .userDeletedZone:
+            if isParticipant {
+                return .failed("Shared inventory unavailable. Ask the owner to check access. Your local items are still available.")
+            }
             // The zone was removed (e.g. iCloud data reset): start over and re-upload.
             state.zoneReady = false
             state.changeToken = nil
@@ -443,8 +473,7 @@ final class CloudSync: ObservableObject {
             state.pending = Set(store.items.map(\.id))
             state.pendingPhotos = Set(store.items.filter(\.hasImage).map(\.id))
             saveState()
-            again = true
-            return .syncing
+            return .failed("Inventory zone unavailable. Sync again to recreate it.")
         case .changeTokenExpired:
             state.changeToken = nil
             saveState()
@@ -458,7 +487,9 @@ final class CloudSync: ObservableObject {
             return .failed("iCloud is busy; retrying in \(Int(wait)) s.")
         case .quotaExceeded:
             return .failed("Your iCloud storage is full.")
-        case .missingEntitlement, .badContainer, .permissionFailure:
+        case .permissionFailure:
+            return .failed("Check your iCloud access and editing permissions. \(ckError.localizedDescription)")
+        case .missingEntitlement, .badContainer:
             return .off("iCloud container isn't set up for this app: \(ckError.localizedDescription)")
         default:
             return .failed(ckError.localizedDescription)
@@ -479,50 +510,17 @@ final class CloudSync: ObservableObject {
     }
 }
 
-extension Notification.Name {
-    /// Posted when a CloudKit push says something changed.
-    static let cloudKitChanged = Notification.Name("cloudKitChanged")
-}
-
-/// The sync state for the toolbar.
-struct CloudStatusButton: View {
-    @ObservedObject var sync: CloudSync
-
-    var body: some View {
-        Button { sync.syncNow() } label: {
-            Image(systemName: symbol)
-                .foregroundColor(color)
-        }
-        .help(text)
+extension CloudSync.SyncState {
+    mutating func enqueue(_ items: [InventoryItem]) {
+        let ids = items.map(\.id)
+        pending.formUnion(ids)
+        pendingPhotos.formUnion(items.filter(\.hasImage).map(\.id))
+        pendingDeletes.subtract(ids)
     }
 
-    private var symbol: String {
-        switch sync.status {
-        case .off: return "icloud.slash"
-        case .noAccount: return "person.crop.circle.badge.exclamationmark"
-        case .syncing: return "arrow.triangle.2.circlepath.icloud"
-        case .upToDate: return "checkmark.icloud"
-        case .failed: return "exclamationmark.icloud"
-        }
-    }
-
-    private var color: Color {
-        switch sync.status {
-        case .upToDate: return .primary
-        case .syncing: return .accentColor
-        case .failed, .noAccount: return .orange
-        case .off: return .secondary
-        }
-    }
-
-    private var text: String {
-        switch sync.status {
-        case .off(let reason): return "iCloud sync is off. \(reason)"
-        case .noAccount: return "Sign in to iCloud to sync your inventory."
-        case .syncing: return "Syncing with iCloud…"
-        case .upToDate(let date):
-            return "Synced with iCloud at \(date.formatted(date: .omitted, time: .shortened)). Click to sync now."
-        case .failed(let reason): return "iCloud sync problem: \(reason) Click to retry."
-        }
+    static func joining(owner: String, account: String, items: [InventoryItem]) -> Self {
+        var next = Self(account: account, sharedOwner: owner)
+        next.enqueue(items)
+        return next
     }
 }

@@ -11,10 +11,11 @@ struct ContentView: View {
     @State private var sheet: ScannerSheet?
 
     enum ScannerSheet: Identifiable {
-        case pairing, config, camera
+        case pairing, config, camera, data
         case label(InventoryItem)
         var id: String {
             switch self {
+            case .data: return "data"
             case .pairing: return "pairing"
             case .config: return "config"
             case .camera: return "camera"
@@ -91,7 +92,13 @@ struct ContentView: View {
                 }
             }
             ToolbarItem(placement: .automatic) {
-                CloudStatusButton(sync: sync)
+                Button { sheet = .data } label: {
+                    Image(systemName: sync.status.symbol)
+                        .foregroundColor(sync.status.color)
+                }
+                .accessibilityLabel("iCloud and Backups")
+                .help("iCloud and Backups")
+                .disabled(editing != nil)
             }
             ToolbarItem(placement: .automatic) {
                 Button {
@@ -113,6 +120,7 @@ struct ContentView: View {
         }
         .sheet(item: $sheet) { which in
             switch which {
+            case .data: InventoryDataView()
             case .pairing:
                 #if os(macOS)
                 ScannerPairingView()
@@ -127,6 +135,15 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .showScannerPairing)) { _ in sheet = .pairing }
         .onReceive(NotificationCenter.default.publisher(for: .showScannerConfig)) { _ in sheet = .config }
         .onReceive(NotificationCenter.default.publisher(for: .showCameraScanner)) { _ in sheet = .camera }
+        .alert(item: $sync.invitation) { invitation in
+            Alert(title: Text("Combine inventories?"), message: Text(invitation.message),
+                  primaryButton: .default(Text("Join and Combine")) { sync.accept(invitation) },
+                  secondaryButton: .cancel())
+        }
+        .alert("Inventory", isPresented: Binding(
+            get: { sheet == nil && (sync.sharingError != nil || store.storageError != nil) },
+            set: { if !$0 { sync.sharingError = nil; store.storageError = nil } }
+        )) { Button("OK") {} } message: { Text(sync.sharingError ?? store.storageError ?? "") }
         .onReceive(scanner.scans) { handleScan($0) }
     }
 

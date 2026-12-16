@@ -18,6 +18,9 @@
 		729544DB3064F3AE00B33115 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729544DA3064F3AE00B33115 /* Theme.swift */; };
 		729544DD3064F3D100B33115 /* ItemDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729544DC3064F3D100B33115 /* ItemDetailView.swift */; };
 		72954500306500000000002C /* CloudSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000002B /* CloudSync.swift */; };
+		729545003065000000000045 /* CloudSharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000044 /* CloudSharing.swift */; };
+		729545003065000000000043 /* InventoryDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000042 /* InventoryDataView.swift */; };
+		729545003065000000000041 /* InventoryBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000040 /* InventoryBackup.swift */; };
 		72954500306500000000002A /* iOSSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000029 /* iOSSupport.swift */; };
 		729545003065000000000028 /* CameraScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000027 /* CameraScanner.swift */; };
 		729545003065000000000026 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000025 /* Platform.swift */; };
@@ -57,6 +60,9 @@
 		72954500306500000000002E /* Info-iOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-iOS.plist"; sourceTree = "<group>"; };
 		72954500306500000000002D /* Inventory-iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Inventory-iOS.entitlements"; sourceTree = "<group>"; };
 		72954500306500000000002B /* CloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSync.swift; sourceTree = "<group>"; };
+		729545003065000000000044 /* CloudSharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSharing.swift; sourceTree = "<group>"; };
+		729545003065000000000042 /* InventoryDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryDataView.swift; sourceTree = "<group>"; };
+		729545003065000000000040 /* InventoryBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryBackup.swift; sourceTree = "<group>"; };
 		729545003065000000000029 /* iOSSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSSupport.swift; sourceTree = "<group>"; };
 		729545003065000000000027 /* CameraScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScanner.swift; sourceTree = "<group>"; };
 		729545003065000000000025 /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
@@ -115,6 +121,9 @@
 				72954500306500000000002E /* Info-iOS.plist */,
 				72954500306500000000002D /* Inventory-iOS.entitlements */,
 				72954500306500000000002B /* CloudSync.swift */,
+				729545003065000000000044 /* CloudSharing.swift */,
+				729545003065000000000042 /* InventoryDataView.swift */,
+				729545003065000000000040 /* InventoryBackup.swift */,
 				729545003065000000000029 /* iOSSupport.swift */,
 				729545003065000000000027 /* CameraScanner.swift */,
 				729545003065000000000025 /* Platform.swift */,
@@ -237,6 +246,9 @@
 				729544C33064E36B00B33115 /* InventoryApp.swift in Sources */,
 				729544DB3064F3AE00B33115 /* Theme.swift in Sources */,
 				72954500306500000000002C /* CloudSync.swift in Sources */,
+				729545003065000000000045 /* CloudSharing.swift in Sources */,
+				729545003065000000000043 /* InventoryDataView.swift in Sources */,
+				729545003065000000000041 /* InventoryBackup.swift in Sources */,
 				72954500306500000000002A /* iOSSupport.swift in Sources */,
 				729545003065000000000028 /* CameraScanner.swift in Sources */,
 				729545003065000000000026 /* Platform.swift in Sources */,
@@ -381,8 +393,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				INVENTORY_CLOUD_ENVIRONMENT = Development;
+				INVENTORY_PUSH_ENVIRONMENT = development;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Inventory/Inventory.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Inventory/Inventory-iOS.entitlements";
+				"INFOPLIST_FILE[sdk=macosx*]" = "Inventory/Info-Mac.plist";
 				"INFOPLIST_FILE[sdk=iphone*]" = "Inventory/Info-iOS.plist";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Inventory uses the camera to scan barcodes and QR codes, and to take item photos.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Inventory adds photos you choose to your items.";
@@ -427,8 +442,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				INVENTORY_CLOUD_ENVIRONMENT = Production;
+				INVENTORY_PUSH_ENVIRONMENT = production;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Inventory/Inventory.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Inventory/Inventory-iOS.entitlements";
+				"INFOPLIST_FILE[sdk=macosx*]" = "Inventory/Info-Mac.plist";
 				"INFOPLIST_FILE[sdk=iphone*]" = "Inventory/Info-iOS.plist";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Inventory uses the camera to scan barcodes and QR codes, and to take item photos.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Inventory adds photos you choose to your items.";

@@ -143,12 +143,7 @@ struct ItemDetailView: View {
             duplicate = other
             return
         }
-        if let image = pendingImage {
-            store.saveImage(image, for: draft.id)
-            draft.hasImage = true
-        }
-        store.upsert(draft)
-        onClose()
+        if store.upsert(draft, image: pendingImage) { onClose() }
     }
 
     #if os(macOS)

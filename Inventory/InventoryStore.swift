@@ -1,28 +1,28 @@
 import SwiftUI
 
 final class InventoryStore: ObservableObject {
-    @Published var items: [InventoryItem] = [] {
-        didSet { save() }
-    }
+    @Published private(set) var items: [InventoryItem] = []
+    @Published var storageError: String?
 
     /// A change made on this device (not one that arrived from iCloud).
     enum LocalChange {
         case saved(UUID, photoChanged: Bool)
         case deleted(UUID)
+        case imported([InventoryItem])
     }
     /// Told about local edits so they can be synced (see CloudSync).
     var onLocalChange: ((LocalChange) -> Void)?
 
-    private let folder: URL
+    let folder: URL
     private let cache = NSCache<NSString, PlatformImage>()
 
     private var jsonURL: URL { folder.appendingPathComponent("items.json") }
     private var imagesFolder: URL { folder.appendingPathComponent("Images", isDirectory: true) }
 
-    init() {
+    init(folder: URL? = nil) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory,
                                             in: .userDomainMask)[0]
-        folder = base.appendingPathComponent("Inventory", isDirectory: true)
+        self.folder = folder ?? base.appendingPathComponent("Inventory", isDirectory: true)
         try? FileManager.default.createDirectory(at: imagesFolder,
                                                  withIntermediateDirectories: true)
         load()
@@ -31,15 +31,24 @@ final class InventoryStore: ObservableObject {
     // MARK: - Items
 
     /// Adds a new item (at the top) or replaces an existing one.
-    func upsert(_ item: InventoryItem) {
+    @discardableResult
+    func upsert(_ item: InventoryItem, image: PlatformImage? = nil) -> Bool {
         var item = item
         item.modifiedAt = Date()
-        if let index = items.firstIndex(where: { $0.id == item.id }) {
-            items[index] = item
-        } else {
-            items.insert(item, at: 0)
+        do {
+            if let image = image {
+                guard let photo = image.jpegData(quality: 0.85) else { throw CocoaError(.fileWriteUnknown) }
+                try photo.write(to: imageURL(for: item.id), options: .atomic)
+                cache.setObject(image, forKey: item.id.uuidString as NSString)
+                item.hasImage = true
+            }
+            try replace(item)
+            onLocalChange?(.saved(item.id, photoChanged: image != nil))
+            return true
+        } catch {
+            storageError = error.localizedDescription
+            return false
         }
-        onLocalChange?(.saved(item.id, photoChanged: false))
     }
 
     /// The saved item with this barcode, if any.
@@ -50,44 +59,66 @@ final class InventoryStore: ObservableObject {
     }
 
     func delete(_ id: UUID) {
-        try? FileManager.default.removeItem(at: imageURL(for: id))
-        cache.removeObject(forKey: id.uuidString as NSString)
-        items.removeAll { $0.id == id }
-        onLocalChange?(.deleted(id))
+        do {
+            try applyRemoteDeletion(id)
+            onLocalChange?(.deleted(id))
+        } catch {
+            storageError = error.localizedDescription
+        }
     }
 
     // MARK: - Changes from iCloud (these don't count as local edits)
 
-    /// Adds or replaces an item that arrived from another device. `photo`: a new
-    /// photo file to use, `.some(nil)` to remove the photo, `nil` to leave it as is.
-    func applyRemote(_ item: InventoryItem, photo: URL??) {
-        var item = item
-        switch photo {
-        case .some(.some(let file)):
-            try? FileManager.default.removeItem(at: imageURL(for: item.id))
-            try? FileManager.default.copyItem(at: file, to: imageURL(for: item.id))
-            cache.removeObject(forKey: item.id.uuidString as NSString)
-            item.hasImage = true
-        case .some(.none):
-            try? FileManager.default.removeItem(at: imageURL(for: item.id))
-            cache.removeObject(forKey: item.id.uuidString as NSString)
-            item.hasImage = false
-        case .none:
-            item.hasImage = items.first { $0.id == item.id }?.hasImage ?? false
-        }
-        if let index = items.firstIndex(where: { $0.id == item.id }) {
-            items[index] = item
+    func applyRemote(_ item: InventoryItem, photo: URL?) throws {
+        if let photo = photo {
+            try Data(contentsOf: photo).write(to: imageURL(for: item.id), options: .atomic)
+        } else if item.hasImage {
+            throw CocoaError(.fileReadNoSuchFile)
         } else {
-            items.insert(item, at: 0)
+            try? FileManager.default.removeItem(at: imageURL(for: item.id))
         }
+        cache.removeObject(forKey: item.id.uuidString as NSString)
+        try replace(item)
     }
 
-    /// Removes an item that was deleted on another device.
-    func applyRemoteDeletion(_ id: UUID) {
+    private func replace(_ item: InventoryItem) throws {
+        var updated = items
+        if let index = updated.firstIndex(where: { $0.id == item.id }) {
+            updated[index] = item
+        } else {
+            updated.insert(item, at: 0)
+        }
+        try commit(updated)
+    }
+
+    func applyRemoteDeletion(_ id: UUID) throws {
         guard items.contains(where: { $0.id == id }) else { return }
+        try commit(items.filter { $0.id != id })
         try? FileManager.default.removeItem(at: imageURL(for: id))
         cache.removeObject(forKey: id.uuidString as NSString)
-        items.removeAll { $0.id == id }
+    }
+
+    /// Only write images for new IDs. Publish one list and queue one sync batch.
+    func restore(_ backup: InventoryBackup) throws -> Int {
+        let additions = backup.missing(from: items)
+        guard !additions.isEmpty else { return 0 }
+        let imported = additions.map(\.item)
+        var written: [URL] = []
+        do {
+            for entry in additions {
+                if let photo = entry.photo {
+                    let url = imageURL(for: entry.item.id)
+                    try photo.write(to: url, options: .atomic)
+                    written.append(url)
+                }
+            }
+            try commit(imported + items)
+        } catch {
+            for url in written { try? FileManager.default.removeItem(at: url) }
+            throw error
+        }
+        onLocalChange?(.imported(imported))
+        return imported.count
     }
 
     // MARK: - Images
@@ -105,24 +136,11 @@ final class InventoryStore: ObservableObject {
         return image
     }
 
-    func saveImage(_ image: PlatformImage, for id: UUID) {
-        guard let data = image.jpegData(quality: 0.85) else { return }
-
-        try? data.write(to: imageURL(for: id))
-        cache.setObject(image, forKey: id.uuidString as NSString)
-        objectWillChange.send()
-        onLocalChange?(.saved(id, photoChanged: true))
-    }
-
     // MARK: - Saving
 
-    private func save() {
-        do {
-            let data = try JSONEncoder().encode(items)
-            try data.write(to: jsonURL, options: .atomic)
-        } catch {
-            print("Save failed: \(error)")
-        }
+    private func commit(_ updated: [InventoryItem]) throws {
+        try JSONEncoder().encode(updated).write(to: jsonURL, options: .atomic)
+        items = updated
     }
 
     private func load() {
