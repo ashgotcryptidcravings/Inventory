@@ -1,0 +1,178 @@
+# Inventory Zero | Manual TestFlight releases
+# Start new build > choose a branch and workflow. No push, tag or PR triggers.
+# Keep the existing iOS App Store signing identity and "Codemagic Latest" integration.
+# Mac setup: add a secure Codemagic variable group named inventory_mac.
+#   MAC_APP_P12        Base64 Mac App Distribution .p12 including private key
+#   MAC_INSTALLER_P12  Base64 Mac Installer Distribution .p12 including private key
+#   MAC_P12_PASSWORD   Same nonempty export password for both .p12 files
+#   MAC_PROFILE        Base64 Mac App Store Connect .provisionprofile for this app
+# Export each file on macOS with: base64 -i /path/to/file | pbcopy
+# Paste only into secure variables. Never commit signing material.
+# The profile must match the app certificate, push and CloudKit container.
+# App Store Connect app 6846640007. Deploy the CloudKit schema to production.
+# Keep release_notes.json in the repository root for TestFlight notes.
+
+workflows:
+  macos-testflight:
+    name: Inventory Zero • macOS → TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations: &integration
+      app_store_connect: "Codemagic Latest"
+    environment:
+      xcode: latest
+      groups: &mac_groups
+        - inventory_mac
+      vars: &settings
+        XCODE_PROJECT: Inventory.xcodeproj
+        XCODE_SCHEME: Inventory
+        BUNDLE_ID: com.Foundation.Inventory
+        TEAM_ID: PULJN6655X
+        # Last known published build was 12. Raise if another CI uploads higher numbers.
+        BUILD_OFFSET: "12"
+    scripts:
+      - &number
+        name: Allocate one build number across all release workflows
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          [[ "$PROJECT_BUILD_NUMBER" =~ ^[0-9]+$ ]]
+          next=$((PROJECT_BUILD_NUMBER + BUILD_OFFSET))
+          echo "Building $XCODE_SCHEME ($next) from $(git rev-parse --short HEAD)"
+          echo "APP_BUILD_NUMBER=$next" >> "$CM_ENV"
+      - &mac
+        name: Sign and verify the macOS app and installer
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          : "${MAC_APP_P12:?Missing Mac app certificate}" "${MAC_INSTALLER_P12:?Missing installer certificate}"
+          : "${MAC_P12_PASSWORD:?Missing export password}" "${MAC_PROFILE:?Missing Mac profile}"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s' "$MAC_PROFILE" | base64 -D > "$tmp/mac.provisionprofile"
+          security cms -D -i "$tmp/mac.provisionprofile" > "$tmp/profile.plist"
+          plist=/usr/libexec/PlistBuddy
+          uuid=$("$plist" -c 'Print :UUID' "$tmp/profile.plist")
+          id=$("$plist" -c 'Print :Entitlements:com.apple.application-identifier' "$tmp/profile.plist")
+          if [[ "$id" != "$TEAM_ID.$BUNDLE_ID" ]]; then
+            echo "Wrong Mac profile. Expected $TEAM_ID.$BUNDLE_ID, found $id" >&2
+            exit 1
+          fi
+          for dir in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" "$HOME/Library/MobileDevice/Provisioning Profiles"; do
+            mkdir -p "$dir"
+            cp "$tmp/mac.provisionprofile" "$dir/$uuid.provisionprofile"
+          done
+          keychain initialize
+          printf '%s' "$MAC_APP_P12" | base64 -D > "$tmp/app.p12"
+          printf '%s' "$MAC_INSTALLER_P12" | base64 -D > "$tmp/installer.p12"
+          for cert in app installer; do
+            keychain add-certificates --certificate "$tmp/$cert.p12" --certificate-password "$MAC_P12_PASSWORD"
+          done
+          security find-identity -v > "$tmp/identities"
+          app_cert=$(awk -v team="($TEAM_ID)" 'index($0,team) && /"3rd Party Mac Developer Application:/ {print $2; exit}' "$tmp/identities")
+          installer=$(awk -v team="($TEAM_ID)" 'index($0,team) && /"3rd Party Mac Developer Installer:/ {print $2; exit}' "$tmp/identities")
+          : "${app_cert:?Check Mac App Distribution certificate and private key}"
+          : "${installer:?Check Mac Installer Distribution certificate and private key}"
+
+          ent=Inventory/Inventory.entitlements
+          "$plist" -c 'Set :com.apple.developer.aps-environment production' "$ent"
+          "$plist" -c 'Set :com.apple.security.app-sandbox true' "$ent" 2>/dev/null ||
+            "$plist" -c 'Add :com.apple.security.app-sandbox bool true' "$ent"
+          mkdir -p build/macos
+          archive="$CM_BUILD_DIR/build/macos/Inventory.xcarchive"
+          xcodebuild archive -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" \
+            -configuration Release -destination 'generic/platform=macOS' \
+            -archivePath "$archive" CURRENT_PROJECT_VERSION="$APP_BUILD_NUMBER" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="$app_cert" PROVISIONING_PROFILE_SPECIFIER="$uuid" \
+            ENABLE_APP_SANDBOX=YES ONLY_ACTIVE_ARCH=NO
+          apps=("$archive"/Products/Applications/*.app)
+          [[ ${#apps[@]} -eq 1 && -d "${apps[0]}" ]]
+          app="${apps[0]}"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -d --entitlements :- "$app" > "$tmp/signed.plist"
+          [[ $("$plist" -c 'Print :com.apple.security.app-sandbox' "$tmp/signed.plist") == true ]]
+          [[ $("$plist" -c 'Print :CFBundleVersion' "$app/Contents/Info.plist") == "$APP_BUILD_NUMBER" ]]
+          pkg=build/macos/Inventory.pkg
+          xcrun productbuild --component "$app" /Applications --sign "$installer" "$pkg"
+          pkgutil --check-signature "$pkg"
+    artifacts:
+      - build/macos/*.pkg
+      - build/macos/*.xcarchive/dSYMs/*.dSYM
+    publishing: &testflight
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        expire_build_submitted_for_review: false
+        beta_groups:
+          - Internal
+          - External Testers
+        submit_to_app_store: false
+
+  ios-testflight:
+    name: Inventory Zero • iOS → TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations: *integration
+    environment:
+      xcode: latest
+      ios_signing: &ios_signing
+        distribution_type: app_store
+        bundle_identifier: com.Foundation.Inventory
+      vars: *settings
+    scripts:
+      - *number
+      - &ios
+        name: Sign and verify the iOS IPA
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # Restore the shared project before the Mac archive in a combined run.
+          tmp=$(mktemp -d)
+          project="$XCODE_PROJECT/project.pbxproj"
+          cp "$project" "$tmp/original"
+          trap 'cp "$tmp/original" "$project"; rm -rf "$tmp"' EXIT
+          /usr/libexec/PlistBuddy -c 'Set :aps-environment production' Inventory/Inventory-iOS.entitlements
+          xcode-project use-profiles
+          xcode-project build-ipa \
+            --project "$CM_BUILD_DIR/$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME" \
+            --archive-flags="-destination 'generic/platform=iOS'" \
+            --archive-xcargs="CURRENT_PROJECT_VERSION=$APP_BUILD_NUMBER"
+          ipas=(build/ios/ipa/*.ipa)
+          [[ ${#ipas[@]} -eq 1 && -s "${ipas[0]}" ]]
+          unzip -q "${ipas[0]}" -d "$tmp/unpacked"
+          apps=("$tmp"/unpacked/Payload/*.app)
+          codesign --verify --deep --strict --verbose=2 "${apps[0]}"
+          [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${apps[0]}/Info.plist") == "$APP_BUILD_NUMBER" ]]
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+    publishing: *testflight
+
+  both-testflight:
+    name: Inventory Zero • macOS + iOS → TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    integrations: *integration
+    environment:
+      xcode: latest
+      groups: *mac_groups
+      ios_signing: *ios_signing
+      vars: *settings
+    scripts:
+      - *number
+      - *ios
+      - *mac
+    # Both packages must pass local checks before the publishing phase starts.
+    # Apple processes uploads separately. One upload can still fail independently.
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - build/macos/*.pkg
+      - build/macos/*.xcarchive/dSYMs/*.dSYM
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+    publishing: *testflight
