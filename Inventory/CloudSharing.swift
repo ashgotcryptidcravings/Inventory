@@ -100,7 +100,7 @@ struct InventorySharingSheet: UIViewControllerRepresentable, Identifiable {
         func itemTitle(for csc: UICloudSharingController) -> String? { "Inventory" }
 
         func cloudSharingController(_ csc: UICloudSharingController, failedToSaveShareWithError error: Error) {
-            sheet.sync.sharingError = error.localizedDescription
+            sheet.sync.sharingError = CloudSync.userMessage(for: error)
             sheet.dismiss()
         }
 

@@ -162,7 +162,7 @@ final class CloudSync: ObservableObject {
                 status = .upToDate(Date())
             } catch {
                 status = await handle(error)
-                if joining != nil { sharingError = error.localizedDescription }
+                if joining != nil { sharingError = Self.userMessage(for: error) }
             }
             finishRun()
         }
@@ -455,10 +455,57 @@ final class CloudSync: ObservableObject {
         return coder.encodedData
     }
 
+    #if DEBUG && os(macOS)
+    /// Exercise every field, including optional ones, and CloudKit's system share
+    /// type without touching the actual inventory or inviting anyone.
+    static func schemaSample(zone: CKRecordZone.ID, photo: URL) -> CKRecord {
+        let item = InventoryItem(name: "Schema sample", manufacturer: "Example", averageWorth: 1.5,
+                                 stockAmount: 1, details: "Temporary", hasImage: true,
+                                 barcode: "000123", codeType: "code128", classification: "other",
+                                 attributes: ["location": "Sample"], modifiedAt: Date())
+        let id = CKRecord.ID(recordName: item.id.uuidString, zoneID: zone)
+        let record = CKRecord(recordType: recordType, recordID: id)
+        fill(record, from: item)
+        record["photo"] = CKAsset(fileURL: photo)
+        return record
+    }
+
+    func prepareDevelopmentSchema() async throws {
+        guard let database = container?.privateCloudDatabase else {
+            throw SharingProblem("Run a signed Debug build with CloudKit enabled.")
+        }
+        let zone = CKRecordZone(zoneName: "InventorySchema-\(UUID().uuidString)")
+        let photo = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("Temporary schema asset".utf8).write(to: photo)
+        defer { try? FileManager.default.removeItem(at: photo) }
+
+        _ = try await database.save(zone)
+        do {
+            _ = try await database.save(Self.schemaSample(zone: zone.zoneID, photo: photo))
+            let share = CKShare(recordZoneID: zone.zoneID)
+            share.publicPermission = .none
+            share[CKShare.SystemFieldKey.title] = "Inventory"
+            _ = try await database.save(share)
+        } catch {
+            _ = try? await database.deleteRecordZone(withID: zone.zoneID)
+            throw error
+        }
+        _ = try await database.deleteRecordZone(withID: zone.zoneID)
+    }
+    #endif
+
     // MARK: - Errors
 
+    nonisolated static func userMessage(for error: Error) -> String {
+        let message = error.localizedDescription
+        guard message.localizedCaseInsensitiveContains("production schema") else { return message }
+        return "The app developer needs to deploy the Item and cloudkit.share record types in CloudKit. Your items remain on this device. Try Sync Now after deployment."
+    }
+
+
     private func handle(_ error: Error) async -> Status {
-        guard let ckError = error as? CKError else { return .failed(error.localizedDescription) }
+        let message = Self.userMessage(for: error)
+        guard message == error.localizedDescription, let ckError = error as? CKError else { return .failed(message) }
         switch ckError.code {
         case .notAuthenticated:
             return .noAccount

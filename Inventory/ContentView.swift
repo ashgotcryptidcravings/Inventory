@@ -11,7 +11,8 @@ struct ContentView: View {
     @State private var sheet: ScannerSheet?
 
     enum ScannerSheet: Identifiable {
-        case pairing, config, camera, data
+        case pairing, config, camera
+        case data(URL?)
         case label(InventoryItem)
         var id: String {
             switch self {
@@ -69,7 +70,14 @@ struct ContentView: View {
                             NavigationStackIfNeeded { panelView(panel, inSheet: true) }
                         }
                     }
-                    #if os(iOS)
+                    #if os(macOS)
+                    .backupDropTarget { result in
+                        switch result {
+                        case .success(let url): sheet = .data(url)
+                        case .failure(let error): store.storageError = error.localizedDescription
+                        }
+                    }
+                    #else
                     // A Bluetooth scanner in keyboard mode "types" into the app; catch
                     // that typing whenever no text field is being edited.
                     .background(KeyboardScanCatcher(isActive: editing == nil && sheet == nil) {
@@ -92,7 +100,7 @@ struct ContentView: View {
                 }
             }
             ToolbarItem(placement: .automatic) {
-                Button { sheet = .data } label: {
+                Button { sheet = .data(nil) } label: {
                     Image(systemName: sync.status.symbol)
                         .foregroundColor(sync.status.color)
                 }
@@ -120,7 +128,7 @@ struct ContentView: View {
         }
         .sheet(item: $sheet) { which in
             switch which {
-            case .data: InventoryDataView()
+            case .data(let url): InventoryDataView(initialBackup: url)
             case .pairing:
                 #if os(macOS)
                 ScannerPairingView()

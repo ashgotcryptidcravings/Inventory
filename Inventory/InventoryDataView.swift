@@ -8,7 +8,12 @@ struct InventoryDataView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var export: InventoryBackup?
     @State private var exporting = false
+    let initialBackup: URL?
+    #if os(iOS)
     @State private var importing = false
+    #else
+    @State private var openedInitialBackup = false
+    #endif
     @State private var pending: InventoryBackup?
     @State private var message: String?
     @AppStorage("newItemAlerts") private var alerts = false
@@ -46,10 +51,26 @@ struct InventoryDataView: View {
                 }
                 Section("Backup • \(store.items.count) items") {
                     Button { exportBackup() } label: { Label("Export All Items…", systemImage: "square.and.arrow.up") }
-                    Button { importing = true } label: { Label("Import Backup…", systemImage: "square.and.arrow.down") }
+                    Button(action: chooseBackup) { Label("Import Backup…", systemImage: "square.and.arrow.down") }
+                    #if os(macOS)
+                    Text("Drop a .json backup here or onto the inventory grid.")
+                        .font(.footnote).foregroundColor(.secondary)
+                    #endif
                     Text("The JSON file includes all saved items, codes, attributes and photos. Keep it private. Imports skip existing items and codes.")
                         .font(.footnote).foregroundColor(.secondary)
                 }
+                #if DEBUG && os(macOS)
+                Section("Developer") {
+                    Button("Prepare Development Schema") {
+                        perform {
+                            try await sync.prepareDevelopmentSchema()
+                            message = "Development schema ready. Review and deploy the changes in CloudKit Console."
+                        }
+                    }
+                    Text("Creates a temporary item and private share in a separate zone, then removes that zone.")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+                #endif
                 if busy { ProgressView() }
                 if let message = message ?? sync.sharingError {
                     Text(message).fixedSize(horizontal: false, vertical: true)
@@ -63,6 +84,17 @@ struct InventoryDataView: View {
             .sheet(item: $sharing) { $0.environmentObject(sync) }
             #else
             .frame(width: 480, height: 470)
+            .backupDropTarget { result in
+                guard !busy, pending == nil else { return }
+                do { readBackup(try result.get()) }
+                catch { message = error.localizedDescription }
+            }
+            .onAppear {
+                if let url = initialBackup, !openedInitialBackup {
+                    openedInitialBackup = true
+                    readBackup(url)
+                }
+            }
             .safeAreaInset(edge: .top) {
                 HStack {
                     Text("iCloud and Backups").font(.headline)
@@ -77,18 +109,12 @@ struct InventoryDataView: View {
             do { _ = try result.get(); message = "Backup saved." }
             catch { message = error.localizedDescription }
         }
+        #if os(iOS)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
-            do {
-                let url = try result.get()
-                perform {
-                    pending = try await Task.detached {
-                        let scoped = url.startAccessingSecurityScopedResource()
-                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                        return try InventoryBackup(data: Data(contentsOf: url, options: .mappedIfSafe))
-                    }.value
-                }
-            } catch { message = error.localizedDescription }
+            do { readBackup(try result.get()) }
+            catch { message = error.localizedDescription }
         }
+        #endif
         .confirmationDialog("Import saved items?", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), titleVisibility: .visible, presenting: pending) { backup in
@@ -99,7 +125,8 @@ struct InventoryDataView: View {
                 } catch { message = error.localizedDescription }
             }
         } message: { backup in
-            Text("This file contains \(backup.entries.count) items. New items will sync to the current inventory.")
+            let count = backup.missing(from: store.items).count
+            Text("Add \(count) items and skip \(backup.entries.count - count) duplicates. New items will sync to the current inventory.")
         }
         .alert(item: $selection) { invitation in
             Alert(title: Text("Combine inventories?"), message: Text(invitation.message),
@@ -132,6 +159,28 @@ struct InventoryDataView: View {
         }
     }
 
+    private func chooseBackup() {
+        #if os(macOS)
+        let panel = NSOpenPanel()
+        panel.title = "Import Inventory Backup"
+        panel.prompt = "Review Backup"
+        panel.allowedContentTypes = [.json]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url { readBackup(url) }
+        #else
+        importing = true
+        #endif
+    }
+
+    private func readBackup(_ url: URL) {
+        perform {
+            pending = try await Task.detached {
+                try InventoryBackup(contentsOf: url)
+            }.value
+        }
+    }
+
     private func exportBackup() {
         do {
             export = try InventoryBackup(store: store)
@@ -144,7 +193,7 @@ struct InventoryDataView: View {
         message = nil
         Task { @MainActor in
             do { try await action() }
-            catch { message = error.localizedDescription }
+            catch { message = CloudSync.userMessage(for: error) }
             busy = false
         }
     }

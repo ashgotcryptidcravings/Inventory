@@ -114,6 +114,10 @@ workflows:
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -d --entitlements :- "$app" > "$tmp/signed.plist"
           [[ $("$plist" -c 'Print :com.apple.security.app-sandbox' "$tmp/signed.plist") == true ]]
+          if [[ $("$plist" -c 'Print :com.apple.security.files.user-selected.read-write' "$tmp/signed.plist" 2>/dev/null || true) != true ]]; then
+            echo "The sandboxed Mac app needs user-selected file access for import and export." >&2
+            exit 1
+          fi
           [[ $("$plist" -c 'Print :CFBundleVersion' "$app/Contents/Info.plist") == "$APP_BUILD_NUMBER" ]]
           category=$("$plist" -c 'Print :LSApplicationCategoryType' "$app/Contents/Info.plist" || true)
           cloud=$("$plist" -c "Print :$cloud_key" "$tmp/signed.plist" || true)
