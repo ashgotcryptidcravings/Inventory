@@ -33,6 +33,8 @@ final class CloudSync: ObservableObject {
     private var requestedJoin: InventoryInvitation?
     private static let recordType = "Item"
 
+    var serverRoute: String { (state.account ?? "") + "/" + (state.sharedOwner ?? "") }
+
     private var state = SyncState()
     private var running = false
     private var again = false

@@ -6,6 +6,10 @@
 	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>LSSupportsGameMode</key>
+	<false/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Sync inventory with the server you connect on your network.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

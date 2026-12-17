@@ -55,6 +55,42 @@ extension PlatformImage {
     }
 }
 
+/// Item photos are stored at a size that still looks sharp in the item panel,
+/// instead of the camera's full resolution. Applied to new, received and restored photos.
+enum StoredPhoto {
+    static let longEdge = 1280
+    static let quality: CGFloat = 0.75
+
+    /// JPEG data for a newly chosen or captured photo.
+    static func data(for image: PlatformImage) -> Data? {
+        guard let full = image.jpegData(quality: 0.95) else { return nil }
+        let small = compact(full)
+        return small != full ? small : image.jpegData(quality: quality)
+    }
+
+    /// Image file data reduced to the stored size. Returns the input unchanged if it
+    /// is already small enough or can't be read, so a photo is never lost.
+    static func compact(_ data: Data) -> Data {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              max(width, height) > longEdge else { return data }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true, // bakes in the EXIF orientation
+            kCGImageSourceThumbnailMaxPixelSize: longEdge,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return data }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else { return data }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        guard CGImageDestinationFinalize(destination), output.length > 0 else { return data }
+        return output as Data
+    }
+}
+
 extension Image {
     init(platformImage: PlatformImage) {
         #if os(macOS)

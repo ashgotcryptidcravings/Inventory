@@ -28,67 +28,25 @@ struct InventoryDataView: View {
 
     var body: some View {
         NavigationStackIfNeeded {
-            List {
-                Section(sync.isParticipant ? "Shared inventory" : "My inventory") {
-                    Label(sync.status.text, systemImage: sync.status.symbol)
-                        .foregroundColor(sync.status.color)
-                    Button("Sync Now") { sync.syncNow() }
-                        .disabled(sync.container == nil || sync.status == .syncing)
-                    if !sync.isParticipant && sync.container != nil {
-                        sharingActions
-                    }
-                }
-                Section("Notifications") {
-                    Toggle("New, missing and out-of-stock items from other devices", isOn: Binding(
-                        get: { alerts },
-                        set: { enabled in
-                            guard enabled else { alerts = false; return }
-                            perform {
-                                alerts = try await UNUserNotificationCenter.current()
-                                    .requestAuthorization(options: [.alert, .sound])
-                                if !alerts { message = "Allow notifications for Inventory in Settings." }
-                            }
-                        }
-                    ))
-                }
-                Section("Backup • \(store.items.filter { !Taxonomy.isTest($0.classification) }.count) items") {
-                    Button { exportBackup() } label: { Label("Export All Items…", systemImage: "square.and.arrow.up") }
-                        #if os(macOS)
-                        .background(BackupSharePicker.Anchor(picker: sharePicker))
-                        #endif
-                    Button(action: chooseBackup) { Label("Import Backup…", systemImage: "square.and.arrow.down") }
-                    #if os(macOS)
-                    Text("Drop a .json backup here or onto the inventory grid.")
-                        .font(.footnote).foregroundColor(.secondary)
-                    #endif
-                    Text("Export shares one JSON file by AirDrop or saves it to a file. It includes all saved items, codes, attributes, stock status and photos, but not test items. Keep it private. Imports skip existing items and codes.")
-                        .font(.footnote).foregroundColor(.secondary)
-                }
-                #if DEBUG && os(macOS)
-                Section("Developer") {
-                    Button("Prepare Development Schema") {
-                        perform {
-                            try await sync.prepareDevelopmentSchema()
-                            message = "Development schema ready. Review and deploy the changes in CloudKit Console."
-                        }
-                    }
-                    Text("Creates a temporary item and private share in a separate zone, then removes that zone.")
-                        .font(.footnote).foregroundColor(.secondary)
-                }
-                #endif
-                if busy { ProgressView() }
-                if let message = message ?? sync.sharingError {
-                    Text(message).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .disabled(busy)
             #if os(iOS)
-            .navigationTitle("iCloud and Backups")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { done } }
-            .sheet(item: $sharing) { $0.environmentObject(sync) }
+            settingsList
+                .navigationTitle("iCloud and Backups")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { done } }
+                .sheet(item: $sharing) { $0.environmentObject(sync) }
             #else
-            .frame(width: 480, height: 470)
+            // Keep the list's floating section headers inside their own scroll area.
+            VStack(spacing: 0) {
+                HStack {
+                    Text("iCloud and Backups").font(.headline)
+                    Spacer()
+                    done
+                }
+                .padding()
+                Divider()
+                settingsList.clipped()
+            }
+            .frame(width: 480, height: 530)
             .backupDropTarget { result in
                 guard !busy, pending == nil else { return }
                 do { readBackup(try result.get()) }
@@ -99,13 +57,6 @@ struct InventoryDataView: View {
                     openedInitialBackup = true
                     readBackup(url)
                 }
-            }
-            .safeAreaInset(edge: .top) {
-                HStack {
-                    Text("iCloud and Backups").font(.headline)
-                    Spacer()
-                    done
-                }.padding()
             }
             #endif
         }
@@ -138,6 +89,64 @@ struct InventoryDataView: View {
                   primaryButton: .default(Text("Join and Combine")) { sync.accept(invitation) },
                   secondaryButton: .cancel())
         }
+    }
+
+    private var settingsList: some View {
+        List {
+            Section(sync.isParticipant ? "Shared inventory" : "My inventory") {
+                Label(sync.status.text, systemImage: sync.status.symbol)
+                    .foregroundColor(sync.status.color)
+                Button("Sync Now") { sync.syncNow() }
+                    .disabled(sync.container == nil || sync.status == .syncing)
+                if !sync.isParticipant && sync.container != nil {
+                    sharingActions
+                }
+            }
+            ServerSettings()
+            Section("Notifications") {
+                Toggle("New, missing and out-of-stock items from other devices", isOn: Binding(
+                    get: { alerts },
+                    set: { enabled in
+                        guard enabled else { alerts = false; return }
+                        perform {
+                            alerts = try await UNUserNotificationCenter.current()
+                                .requestAuthorization(options: [.alert, .sound])
+                            if !alerts { message = "Allow notifications for Inventory in Settings." }
+                        }
+                    }
+                ))
+            }
+            Section("Backup • \(store.items.filter { !Taxonomy.isTest($0.classification) }.count) items") {
+                Button { exportBackup() } label: { Label("Export All Items…", systemImage: "square.and.arrow.up") }
+                    #if os(macOS)
+                    .background(BackupSharePicker.Anchor(picker: sharePicker))
+                    #endif
+                Button(action: chooseBackup) { Label("Import Backup…", systemImage: "square.and.arrow.down") }
+                #if os(macOS)
+                Text("Drop a .json backup here or onto the inventory grid.")
+                    .font(.footnote).foregroundColor(.secondary)
+                #endif
+                Text("Export shares one JSON file by AirDrop or saves it to a file. It includes all saved items, codes, attributes, stock status and photos, but not test items. Keep it private. Imports skip existing items and codes.")
+                    .font(.footnote).foregroundColor(.secondary)
+            }
+            #if DEBUG && os(macOS)
+            Section("Developer") {
+                Button("Prepare Development Schema") {
+                    perform {
+                        try await sync.prepareDevelopmentSchema()
+                        message = "Development schema ready. Review and deploy the changes in CloudKit Console."
+                    }
+                }
+                Text("Creates a temporary item and private share in a separate zone, then removes that zone.")
+                    .font(.footnote).foregroundColor(.secondary)
+            }
+            #endif
+            if busy { ProgressView() }
+            if let message = message ?? sync.sharingError {
+                Text(message).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .disabled(busy)
     }
 
     private var done: some View {

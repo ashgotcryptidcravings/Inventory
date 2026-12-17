@@ -4,6 +4,7 @@ import UserNotifications
 
 @main
 struct InventoryApp: App {
+    @StateObject private var agents: AgentAccess
     @StateObject private var store: InventoryStore
     @StateObject private var printer = PrintCenter()
     @StateObject private var scanner = ScannerManager()
@@ -17,6 +18,7 @@ struct InventoryApp: App {
 
     init() {
         let store = InventoryStore()
+        _agents = StateObject(wrappedValue: AgentAccess(store: store))
         _store = StateObject(wrappedValue: store)
         let sync = CloudSync(store: store)
         AppDelegate.sync = sync
@@ -32,6 +34,8 @@ struct InventoryApp: App {
                     .navigationBarTitleDisplayMode(.inline)
                     #endif
             }
+            .environmentObject(agents)
+            .onAppear { agents.activate(sync) }
             .environmentObject(printer)
             .environmentObject(store)
             .environmentObject(scanner)
@@ -43,6 +47,7 @@ struct InventoryApp: App {
         }
         .onChange(of: scenePhase) { phase in
             sync.phaseChanged(phase)
+            if phase == .active { agents.activate(sync) }
         }
         .commands {
             CommandMenu("Scanner") {

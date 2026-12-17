@@ -138,7 +138,6 @@ struct ItemDetailView: View {
         }
         .fullScreenCover(isPresented: $showCamera) {
             CameraPhotoPicker { pendingImage = $0 }
-                .ignoresSafeArea()
         }
         #endif
         .onChange(of: backRequests) { _ in goBack() }

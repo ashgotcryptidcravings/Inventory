@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var store: InventoryStore
+    @EnvironmentObject private var agents: AgentAccess
+    @State private var editorWindow = UUID()
     @EnvironmentObject var scanner: ScannerManager
     @EnvironmentObject var sync: CloudSync
     @State private var editing: InventoryItem?
@@ -99,6 +101,11 @@ struct ContentView: View {
                     #endif
             }
         }
+        .onChange(of: editing?.id) { id in
+            if id == nil { agents.editors.remove(editorWindow) }
+            else { agents.editors.insert(editorWindow) }
+        }
+        .onDisappear { agents.editors.remove(editorWindow) }
         .overlay(alignment: .top) {
             if let message = scanMessage {
                 ScanBanner(message: message)
@@ -562,7 +569,7 @@ struct CodeThumbnail: View {
 
     /// Display only. The stored code type is unchanged.
     private var vertical: some View {
-        let slot = CGSize(width: 34, height: 64)
+        let slot = CGSize(width: 48, height: 64)
         let linear = CodeRenderer.image(for: code, kind: kind).flatMap { $0.kind.is2D ? nil : $0 }
         let fits = linear.map { CGFloat($0.image.width) <= (slot.height - 6) * displayScale } ?? false
         return ZStack {

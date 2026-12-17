@@ -2,6 +2,98 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 
+#if os(macOS)
+import Accelerate
+import CoreImage
+
+/// One full-frame fallback on the analysis queue. Reuse the normal contrast
+/// retry's time slot, never the camera's preview or the original Vision pass.
+struct WebcamFilter {
+    private lazy var context = CIContext(options: [.cacheIntermediates: false])
+
+    mutating func image(_ buffer: CVPixelBuffer, bars: Bool) -> CGImage? {
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        guard (128...1920).contains(width), (128...1080).contains(height) else { return nil }
+        let pixels: [UInt8]?
+        let format = CVPixelBufferGetPixelFormatType(buffer)
+        if format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+            format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange {
+            guard CVPixelBufferGetPlaneCount(buffer) == 2,
+                  CVPixelBufferGetWidthOfPlane(buffer, 0) == width,
+                  CVPixelBufferGetHeightOfPlane(buffer, 0) == height,
+                  CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+            let source = vImage_Buffer(data: CVPixelBufferGetBaseAddressOfPlane(buffer, 0),
+                                       height: UInt(height), width: UInt(width),
+                                       rowBytes: CVPixelBufferGetBytesPerRowOfPlane(buffer, 0))
+            pixels = Self.enhance(source, bars: bars)
+        } else {
+            // Some USB cameras only offer packed pixels.
+            let input = CIImage(cvPixelBuffer: buffer)
+            var gray = [UInt8](repeating: 0, count: width * height)
+            pixels = gray.withUnsafeMutableBytes { bytes in
+                context.render(input, toBitmap: bytes.baseAddress!, rowBytes: width, bounds: input.extent,
+                               format: .L8, colorSpace: CGColorSpaceCreateDeviceGray())
+                return Self.enhance(vImage_Buffer(data: bytes.baseAddress, height: UInt(height),
+                                                  width: UInt(width), rowBytes: width), bars: bars)
+            }
+        }
+        guard let pixels = pixels, let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8,
+                       bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [],
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+
+    static func enhance(_ src: vImage_Buffer, bars: Bool) -> [UInt8]? {
+        let w = Int(src.width), h = Int(src.height)
+        guard (128...1920).contains(w), (128...1080).contains(h), src.rowBytes >= w, let base = src.data else { return nil }
+        // Sample small patches. A diagonal difference cancels smooth light gradients
+        // and straight edges while retaining high-frequency webcam grain.
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        var samples = 0, dark = 0, grainy = 0
+        for y in stride(from: 0, to: h - 1, by: 19) {
+            for x in stride(from: 0, to: w - 1, by: 23) {
+                let i = y * src.rowBytes + x
+                let j = i + src.rowBytes
+                let gradient = Int(bytes[i]) - Int(bytes[i + 1])
+                let adjacent = Int(bytes[j]) - Int(bytes[j + 1])
+                if bytes[i] < 85 { dark += 1 }
+                if abs(gradient - adjacent) > 14 { grainy += 1 }
+                samples += 1
+            }
+        }
+        guard dark * 3 >= samples || grainy * 6 >= samples else { return nil }
+
+        var input = src
+        guard var smooth = try? vImage_Buffer(width: w, height: h, bitsPerPixel: 8) else { return nil }
+        defer { smooth.free() }
+        guard var local = try? vImage_Buffer(width: w, height: h, bitsPerPixel: 8) else { return nil }
+        defer { local.free() }
+        let edge = vImage_Flags(kvImageEdgeExtend)
+        // Smooth along upright bars without merging adjacent narrow bars. A square
+        // kernel handles QR, Aztec and rotated labels on the other pass.
+        guard vImageBoxConvolve_Planar8(&input, &smooth, nil, 0, 0, bars ? 7 : 3, bars ? 1 : 3, 0, edge) == 0,
+              vImageBoxConvolve_Planar8(&smooth, &local, nil, 0, 0, 49, 49, 0, edge) == 0 else { return nil }
+        // Compare against the nearby 49-pixel average rather than global middle gray.
+        // Keep flat paper just above midgray and saturate only strong differences.
+        var pixels = [UInt8](repeating: 0, count: w * h)
+        let result = pixels.withUnsafeMutableBytes { bytes in
+            let output = vImage_Buffer(data: bytes.baseAddress, height: src.height, width: src.width, rowBytes: w)
+            return withUnsafePointer(to: smooth) { signal in
+                withUnsafePointer(to: local) { background in
+                    withUnsafePointer(to: output) { dest in
+                        var inputs: [UnsafePointer<vImage_Buffer>?] = [signal, background]
+                        var target: UnsafePointer<vImage_Buffer>? = dest
+                        return vImageMatrixMultiply_Planar8(&inputs, &target, 2, 1, [6, -6], 1, nil, [140], 0)
+                    }
+                }
+            }
+        }
+        return result == 0 ? pixels : nil
+    }
+}
+#endif
+
 /// The decoder still has to read a complete symbol. We combine pixels, never payload fragments.
 struct ScanRecovery {
     private var last: (frame: ScanFrame, time: TimeInterval)?

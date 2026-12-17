@@ -4,12 +4,17 @@ import UniformTypeIdentifiers
 import UIKit
 #endif
 
-/// Preview, print and export a 40 × 30 mm sticker for one item.
+/// Preview, print and export a 41.275 × 30.1625 mm sticker for one item.
 struct LabelSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var center: PrintCenter
     @EnvironmentObject private var store: InventoryStore
     let item: InventoryItem
+    @State private var showInventory = false
+    @State private var printError: String?
+    #if os(macOS)
+    @State private var choosingPrinter = false
+    #endif
 
     /// The label printer's resolution. Bars are sized in whole dots of it.
     static let printerDPI = 203
@@ -49,7 +54,7 @@ struct LabelSheet: View {
                     .font(.system(size: 20, weight: .semibold))
                 #endif
                 Spacer()
-                Text("40 × 30 mm (1-5/8\" × 1-3/16\")")
+                Text("1-5/8\" × 1-3/16\"")
                     .foregroundColor(.secondary)
             }
 
@@ -85,8 +90,12 @@ struct LabelSheet: View {
                 Label("Add to Queue", systemImage: "text.badge.plus")
             }
             .buttonStyle(.bordered)
+            if let error = printError ?? center.error {
+                Text(error).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             actions
         }
+        .sheet(isPresented: $showInventory) { PrintSheet() }
     }
 
     // MARK: - Actions
@@ -94,6 +103,19 @@ struct LabelSheet: View {
     private var fileName: String {
         let name = item.name.isEmpty ? (item.barcode ?? "Item") : item.name
         return name.replacingOccurrences(of: "/", with: "-") + " label"
+    }
+
+    @ViewBuilder private var printOptions: some View {
+        Button("Print through Inventory (SUPVAN)") {
+            printError = nil
+            let job = LabelJob(item: item, store: store)
+            if !center.printFromCard(job) { showInventory = true }
+        }
+        #if os(macOS)
+        Button("Print through macOS…", action: printLabel)
+        #else
+        Button("Print with AirPrint…", action: printLabel)
+        #endif
     }
 
     #if os(macOS)
@@ -104,8 +126,14 @@ struct LabelSheet: View {
             Spacer()
             Button("Cancel") { dismiss() }
                 .keyboardShortcut(.cancelAction)
-            Button("Print…", action: printLabel)
+            Button(center.sending ? "Printing…" : "Print…") { choosingPrinter = true }
                 .keyboardShortcut(.defaultAction)
+                .disabled(center.sending)
+                .confirmationDialog("How would you like to print?", isPresented: $choosingPrinter,
+                                    titleVisibility: .visible) {
+                    printOptions
+                    Button("Cancel", role: .cancel) {}
+                }
         }
     }
 
@@ -156,10 +184,14 @@ struct LabelSheet: View {
 
     private var actions: some View {
         VStack(spacing: 12) {
-            Button(action: printLabel) {
-                Label("Print…", systemImage: "printer").frame(maxWidth: .infinity)
+            Menu {
+                printOptions
+            } label: {
+                Label(center.sending ? "Printing…" : "Print…", systemImage: "printer")
+                    .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .disabled(center.sending)
             HStack(spacing: 12) {
                 if let pdf = exportURL("pdf") {
                     ShareLink(item: pdf) { Label("Share PDF", systemImage: "doc").frame(maxWidth: .infinity) }
@@ -174,9 +206,13 @@ struct LabelSheet: View {
         .padding(.top, 8)
     }
 
-    /// AirPrint (or any iOS printer) with the label PDF; it carries the 40 × 30 mm size.
+    /// AirPrint (or any iOS printer) with the label PDF; it carries the 41.275 × 30.1625 mm size.
     private func printLabel() {
-        guard let data = LabelRenderer.pdfData(for: item, dpi: CGFloat(dpi)) else { return }
+        printError = nil
+        guard let data = LabelRenderer.pdfData(for: item, dpi: CGFloat(dpi)) else {
+            printError = "Could not create the label PDF."
+            return
+        }
         let info = UIPrintInfo(dictionary: nil)
         info.outputType = .grayscale
         info.jobName = fileName
@@ -184,9 +220,11 @@ struct LabelSheet: View {
         controller.printInfo = info
         controller.printingItem = data
         let job = LabelJob(item: item, store: store)
-        controller.present(animated: true) { _, completed, _ in
+        let presented = controller.present(animated: true) { _, completed, error in
+            if let error = error { printError = error.localizedDescription; return }
             if completed { center.completed(job, on: "System Print") }
         }
+        if !presented { printError = "Could not open AirPrint." }
     }
     #endif
 }

@@ -4,5 +4,7 @@
 <dict>
 	<key>CKSharingSupported</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Sync inventory with the server you connect on your network.</string>
 </dict>
 </plist>

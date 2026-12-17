@@ -75,6 +75,33 @@ final class PrintCenter: ObservableObject {
         save()
     }
 
+    static func printerRaster(_ image: CGImage) -> [UInt8] {
+        var gray = [UInt8](repeating: 255, count: 320 * 240)
+        gray.withUnsafeMutableBytes { bytes in
+            let ctx = CGContext(data: bytes.baseAddress, width: 320, height: 240, bitsPerComponent: 8,
+                                bytesPerRow: 320, space: CGColorSpaceCreateDeviceGray(),
+                                bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            ctx?.interpolationQuality = .none
+            // Crop only white margins. Scaling 330 × 241 to the firmware raster distorts bars.
+            let x = (320 - image.width) / 2
+            let y = (240 - image.height) / 2
+            ctx?.draw(image, in: CGRect(x: x, y: y, width: image.width, height: image.height))
+        }
+        return gray
+    }
+
+    /// Send only a fresh, first-in-line label. Otherwise show the queue so the
+    /// user can connect, check an uncertain job, or print older labels in order.
+    func printFromCard(_ job: LabelJob) -> Bool {
+        guard !Taxonomy.isTest(job.item.classification) else { return false }
+        guard !jobs.queue.contains(where: { $0.item == job.item }) else { return false }
+        enqueue(job)
+        guard jobs.queue.first?.id == job.id, !sending, !printer.busy,
+              printer.connectedName != nil else { return false }
+        printNext()
+        return sending
+    }
+
     func printNext() {
         guard !sending, !printer.busy, let job = jobs.queue.first, let name = printer.connectedName else { return }
         guard !Taxonomy.isTest(job.item.classification) else {
@@ -86,14 +113,7 @@ final class PrintCenter: ObservableObject {
             error = "Could not render this label."
             return
         }
-        var gray = [UInt8](repeating: 255, count: 320 * 240)
-        gray.withUnsafeMutableBytes { bytes in
-            let ctx = CGContext(data: bytes.baseAddress, width: 320, height: 240, bitsPerComponent: 8,
-                                bytesPerRow: 320, space: CGColorSpaceCreateDeviceGray(),
-                                bitmapInfo: CGImageAlphaInfo.none.rawValue)
-            ctx?.interpolationQuality = .none
-            ctx?.draw(image, in: CGRect(x: 0, y: 0, width: 320, height: 240))
-        }
+        let gray = Self.printerRaster(image)
         guard gray.contains(where: { $0 < 160 }) else { error = "Empty label."; return }
         sending = true
         error = nil
@@ -175,7 +195,13 @@ private struct PrinterPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("SUPVAN T50M Pro", systemImage: "printer").font(.title2.bold())
-            Text("Bluetooth LE • 203 dpi • 40 × 30 mm").foregroundColor(.secondary)
+            Text("Bluetooth LE • 203 dpi • 1-5/8\" × 1-3/16\"").foregroundColor(.secondary)
+            Picker("Edge that comes out first", selection: $printer.leadingEdge) {
+                Text("Long edge").tag(SupvanProtocol.LeadingEdge.long)
+                Text("Short edge").tag(SupvanProtocol.LeadingEdge.short)
+            }
+            .pickerStyle(.menu)
+            .disabled(printer.busy || center.sending)
             if let name = printer.connectedName {
                 Text(name).font(.headline)
                 if let signal = printer.signal { Text("Signal \(signal) dBm") }

@@ -39,8 +39,7 @@ enum SupvanProtocol {
             var frames = [[UInt8]]()
             while bytes.count >= 8 {
                 let length = Int(bytes[2]) + Int(bytes[3]) * 256 + 4
-                guard bytes.starts(with: [126, 90]), (8...2048).contains(length),
-                      bytes[4...6].elementsEqual([16, 3, 85]) else { bytes.removeFirst(); continue }
+                guard bytes.starts(with: [126, 90]), (8...2048).contains(length) else { bytes.removeFirst(); continue }
                 guard bytes.count >= length else { break }
                 frames.append(Array(bytes.prefix(length)))
                 bytes.removeFirst(length)
@@ -56,6 +55,10 @@ enum SupvanProtocol {
         let pages: Int
         let volts: Double?
         let fault: String?
+
+        // Only evaluate after seeing the active job and acknowledging its last buffer.
+        // The firmware can clear the page counter before the final idle response.
+        var finishedPrinting: Bool { fault == nil && !printing && !busy }
 
         init?(_ reply: [UInt8]) {
             guard reply.count >= 20, reply[7] == 0x11 else { return nil }
@@ -74,23 +77,39 @@ enum SupvanProtocol {
         }
     }
 
-    /// 8 dots/mm. Feed the short edge for a roll that's 40 mm across the print head.
-    static func blocks(gray: [UInt8], across: Int, material: UInt8) -> [[UInt8]] {
-        precondition(gray.count == 320 * 240 && (across == 40 || across == 30))
-        let rows = across * 8, columns = across == 40 ? 240 : 320
+    /// Nominal width across the head, in mm. The leading edge exits first.
+    enum LeadingEdge: Int {
+        case long = 40
+        case short = 30
+    }
+
+    // Roll metadata describes the stock but does not reliably identify the feed edge.
+    static func supportsRoll(_ reply: [UInt8]) -> Bool {
+        reply.count >= 43 && Set([reply[40], reply[41]]) == Set<UInt8>([30, 40])
+    }
+
+    /// Maximum print density, sent in every raster buffer.
+    static let density: UInt8 = 15
+
+    static func blocks(gray: [UInt8], leadingEdge: LeadingEdge, material: UInt8) -> [[UInt8]] {
+        precondition(gray.count == 320 * 240)
+        let rows = leadingEdge.rawValue * 8, columns = leadingEdge == .long ? 240 : 320
         let strideBytes = rows / 8, capacity = 4074 / strideBytes
         return stride(from: 0, to: columns, by: capacity).map { start in
             let count = min(capacity, columns - start)
             var block = [UInt8](repeating: 0, count: 4096)
             block[2] = (start == 0 ? 2 : 0) | (start + count == columns ? 12 : 0)
-            block[3] = (material << 6) | (8 << 2)
+            // Bits 6-7 material, bits 2-5 black density trim (0-15). Always the
+            // darkest, so labels don't print faded. Mask the material so a code
+            // above 3 can't spill into the density bits.
+            block[3] = ((material & 0x03) << 6) | (density << 2)
             put(count, at: 4, in: &block)
             block[6] = UInt8(strideBytes)
             block[8] = 1
             block[10] = 1
             for x in 0..<count {
                 for y in 0..<rows {
-                    let index = across == 40 ? (start + x) * 320 + 319 - y : y * 320 + start + x
+                    let index = leadingEdge == .long ? (start + x) * 320 + 319 - y : y * 320 + start + x
                     if gray[index] < 160 { block[14 + x * strideBytes + y / 8] |= 1 << (y % 8) }
                 }
             }

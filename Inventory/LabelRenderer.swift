@@ -5,14 +5,14 @@ import AppKit
 import UIKit
 #endif
 
-/// Draws a 40 × 30 mm sticker: item name, its barcode / QR code, and the code as text.
+/// Draws a 1⅝ × 1³⁄₁₆ inch sticker: item name, its barcode / QR code, and the code as text.
 ///
 /// Everything is drawn as vector graphics, and each bar/module is a whole number
 /// of printer dots wide (at the chosen printer resolution) so thermal printers
 /// reproduce the code exactly.
 enum LabelRenderer {
-    static let widthMM: CGFloat = 40
-    static let heightMM: CGFloat = 30
+    static let widthMM: CGFloat = 25.4 * 13 / 8
+    static let heightMM: CGFloat = 25.4 * 19 / 16
     static let size = CGSize(width: widthMM / 25.4 * 72, height: heightMM / 25.4 * 72)   // points
 
     struct Result {
@@ -49,7 +49,7 @@ enum LabelRenderer {
     }
 
     /// PNG at 4× the printer resolution: same dot-exact geometry, but sharp on
-    /// screen. Its resolution metadata still makes it 40 × 30 mm.
+    /// screen. Its resolution metadata still makes it 1⅝ × 1³⁄₁₆ inch.
     static func pngData(for item: InventoryItem, dpi: CGFloat) -> Data? {
         bitmap(for: item, dpi: dpi, scale: 4).flatMap { Inventory.pngData(from: $0, dpi: dpi * 4) }
     }
@@ -60,7 +60,7 @@ enum LabelRenderer {
     @discardableResult
     static func draw(_ item: InventoryItem, in ctx: CGContext, dpi: CGFloat) -> Result {
         let dot = 72 / dpi
-        let margin = mm(1.5)
+        let margin = mm(item.codeKind == .pdf417 ? 1.5 : 3)
         let inner = CGRect(origin: .zero, size: size).insetBy(dx: margin, dy: margin)
         let code = item.barcode ?? ""
         var notes: [String] = []
@@ -78,8 +78,8 @@ enum LabelRenderer {
         // doesn't fit, the label uses a QR code instead.
         if let g = grid, !kind.is2D, kind != .pdf417 {
             let modules = CGFloat(g.columns + 20)
-            if floor(size.width / modules / dot) < 1 {
-                notes.append("\(kind.name) is too long for a 40 mm label, so this label uses a QR code. It holds the same value.")
+            if floor(inner.width / modules / dot) < 1 {
+                notes.append("\(kind.name) is too long for this label, so this label uses a QR code. It holds the same value.")
                 kind = .qr
                 grid = moduleGrid(code: code, kind: .qr)
             }
@@ -131,7 +131,7 @@ enum LabelRenderer {
                     let textWidth = min(inner.width - codeWidth - gap, monoWidth(code, size: 8))
                     codeX = inner.minX + max(0, (inner.width - codeWidth - gap - textWidth) / 2)
                 }
-                let codeRect = CGRect(x: snap(codeX, dot), y: snap(inner.minY, dot),
+                let codeRect = CGRect(x: snap(codeX, dot), y: snap(inner.minY + max(0, available - codeHeight) / 2, dot),
                                       width: codeWidth, height: codeHeight)
                 fill(g, in: ctx, origin: codeRect.origin, cellWidth: cell, cellHeight: cell)
 
@@ -194,15 +194,16 @@ enum LabelRenderer {
 
                 let barsBottom = inner.minY + max(numberHeight, bottomRight == nil ? 0 : corner) + mm(0.6)
                 let barsTop = top - mm(0.8)
-                let module = floor(size.width / CGFloat(g.columns + 20) / dot) * dot
+                let module = floor((kind == .pdf417 ? size.width : inner.width) / CGFloat(g.columns + 20) / dot) * dot
                 let maxModule = floor(mm(0.5) / dot) * dot   // keep bars from getting comically wide
                 let m = max(dot, min(module, maxModule))
                 if m < dot * 2 {
                     notes.append("Bars are only 1 printer dot wide at \(Int(dpi)) dpi, which some scanners struggle with. Choosing QR Code as this item's code type gives a more reliable label.")
                 }
                 let width = m * CGFloat(g.columns)
-                let height = max(mm(4), barsTop - barsBottom)
-                let origin = CGPoint(x: snap((size.width - width) / 2, dot), y: snap(barsBottom, dot))
+                let space = max(dot, barsTop - barsBottom)
+                let height = kind == .pdf417 ? space : min(space, mm(12))
+                let origin = CGPoint(x: snap((size.width - width) / 2, dot), y: snap(barsBottom + (space - height) / 2, dot))
                 if kind == .pdf417 {
                     let cellHeight = min(height / CGFloat(g.rows), m * 3)
                     fill(g, in: ctx, origin: origin, cellWidth: m, cellHeight: cellHeight)

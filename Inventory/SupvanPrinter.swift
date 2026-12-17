@@ -12,9 +12,16 @@ final class SupvanPrinter: NSObject, ObservableObject, CBCentralManagerDelegate,
     private var reader = SupvanProtocol.Reader()
     private var response: [UInt8]?
     private var expected: UInt8?
+    private var sentCommand = Data()
     private var writing = false
     private var connecting: DispatchWorkItem?
     private var scanTimer: Timer?
+    @Published var leadingEdge = SupvanProtocol.LeadingEdge(
+        rawValue: UserDefaults.standard.integer(forKey: "supvanLeadingEdge")
+    ) ?? .long {
+        didSet { UserDefaults.standard.set(leadingEdge.rawValue, forKey: "supvanLeadingEdge") }
+    }
+
     @Published private(set) var printers = [CBPeripheral]()
     @Published private(set) var scanning = false
     @Published private(set) var connectedName: String?
@@ -141,16 +148,18 @@ final class SupvanPrinter: NSObject, ObservableObject, CBCentralManagerDelegate,
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral === device, characteristic.uuid == rx, let data = characteristic.value, error == nil else { return }
-        for frame in reader.append(data) where frame[7] == expected { response = frame }
+        for frame in reader.append(data) where frame[7] == expected {
+            if !frame.elementsEqual(sentCommand) { response = frame }
+        }
     }
 
-    @MainActor private func wait(until ready: () -> Bool) async throws {
-        for _ in 0..<200 {
+    @MainActor private func wait(_ stage: String, until ready: () -> Bool) async throws {
+        for _ in 0..<400 {
             guard connectedName != nil else { throw SharingProblem("Printer disconnected.") }
             if ready() { return }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        throw SharingProblem("Printer timed out. Check the label before retrying.")
+        throw SharingProblem("Printer timed out during \(stage). Check the label before retrying.")
     }
 
     @MainActor private func write(_ data: Data) async throws {
@@ -159,10 +168,10 @@ final class SupvanPrinter: NSObject, ObservableObject, CBCentralManagerDelegate,
         let size = min(128, device.maximumWriteValueLength(for: type))
         guard size > 0 else { throw SharingProblem("Invalid Bluetooth packet size.") }
         for start in stride(from: 0, to: data.count, by: size) {
-            try await wait { type == .withResponse || device.canSendWriteWithoutResponse }
+            try await wait("Bluetooth flow control") { type == .withResponse || device.canSendWriteWithoutResponse }
             writing = type == .withResponse
             device.writeValue(data.subdata(in: start..<min(start + size, data.count)), for: writer, type: type)
-            try await wait { !self.writing }
+            try await wait("Bluetooth write") { !self.writing }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
     }
@@ -170,10 +179,12 @@ final class SupvanPrinter: NSObject, ObservableObject, CBCentralManagerDelegate,
     @discardableResult
     @MainActor private func command(_ opcode: UInt8, _ a: Int = 0, _ b: Int = 0) async throws -> [UInt8] {
         expected = opcode
+        reader = SupvanProtocol.Reader()
         response = nil
         defer { expected = nil }
-        try await write(SupvanProtocol.frame(opcode, a, b))
-        try await wait { self.response != nil }
+        sentCommand = SupvanProtocol.frame(opcode, a, b)
+        try await write(sentCommand)
+        try await wait(String(format: "command 0x%02X", Int(opcode))) { self.response != nil }
         return response ?? []
     }
 
@@ -186,13 +197,26 @@ final class SupvanPrinter: NSObject, ObservableObject, CBCentralManagerDelegate,
         return value
     }
 
+    // Notifications may take a moment to start. Only repeat read-only status requests.
+    @MainActor private func handshake() async throws {
+        for attempt in 0..<3 {
+            do {
+                _ = try await inquire()
+                return
+            } catch {
+                guard attempt < 2, connectedName != nil, !writing, response == nil else { throw error }
+                try await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+    }
+
     func refresh() {
         guard !busy, connectedName != nil else { return }
         busy = true
         message = nil
         device?.readRSSI()
         Task { @MainActor in
-            do { _ = try await inquire() } catch { message = error.localizedDescription }
+            do { try await handshake() } catch { message = error.localizedDescription }
             busy = false
         }
     }
@@ -211,14 +235,16 @@ final class SupvanPrinter: NSObject, ObservableObject, CBCentralManagerDelegate,
         busy = true
         message = nil
         defer { busy = false }
+        if status == nil { try await handshake() }
         try await command(0x12)
+        try await Task.sleep(nanoseconds: 100_000_000)
         let before = try await inquire()
         guard !before.busy && !before.printing else { throw SharingProblem("Printer is busy.") }
         let roll = try await command(0x30)
-        guard roll.count >= 43, Set([roll[40], roll[41]]) == Set<UInt8>([30, 40]) else {
+        guard SupvanProtocol.supportsRoll(roll) else {
             throw SharingProblem("Load a recognized 40 × 30 mm roll for this label.")
         }
-        let blocks = SupvanProtocol.blocks(gray: gray, across: Int(roll[41]), material: roll[39])
+        let blocks = SupvanProtocol.blocks(gray: gray, leadingEdge: leadingEdge, material: roll[39])
         let streams = blocks.map(SupvanProtocol.compress)
         guard streams.allSatisfy({ $0.count <= 4096 }) else { throw SharingProblem("Label too dense. Try system printing.") }
         try await command(0x13)
@@ -232,8 +258,8 @@ final class SupvanPrinter: NSObject, ObservableObject, CBCentralManagerDelegate,
                 try await Task.sleep(nanoseconds: 20_000_000)
                 try await command(0x10, stream.count, 9)
             }
-            let finished = try await poll { !$0.printing && !$0.busy }
-            guard finished.pages > 0 else { throw SharingProblem("No page confirmed. Check the label before retrying.") }
+            // The start and every buffer transfer above succeeded. Wait for a clean idle status.
+            _ = try await poll { $0.finishedPrinting }
         } catch {
             if connectedName != nil { _ = try? await command(0x14) }
             throw error

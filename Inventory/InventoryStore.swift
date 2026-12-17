@@ -2,6 +2,7 @@ import SwiftUI
 
 final class InventoryStore: ObservableObject {
     @Published private(set) var items: [InventoryItem] = []
+    private(set) var loadedSafely = false
     @Published var storageError: String?
 
     /// A change made on this device (not one that arrived from iCloud).
@@ -37,9 +38,10 @@ final class InventoryStore: ObservableObject {
         item.modifiedAt = Date()
         do {
             if let image = image {
-                guard let photo = image.jpegData(quality: 0.85) else { throw CocoaError(.fileWriteUnknown) }
-                try photo.write(to: imageURL(for: item.id), options: .atomic)
-                cache.setObject(image, forKey: item.id.uuidString as NSString)
+                guard let photo = StoredPhoto.data(for: image) else { throw CocoaError(.fileWriteUnknown) }
+                let url = imageURL(for: item.id)
+                try photo.write(to: url, options: .atomic)
+                cache.setObject(PlatformImage.load(contentsOf: url) ?? image, forKey: item.id.uuidString as NSString)
                 item.hasImage = true
             }
             try replace(item)
@@ -71,7 +73,9 @@ final class InventoryStore: ObservableObject {
 
     func applyRemote(_ item: InventoryItem, photo: URL?) throws {
         if let photo = photo {
-            try Data(contentsOf: photo).write(to: imageURL(for: item.id), options: .atomic)
+            // Photos from older builds arrive full size. Shrinking the local copy
+            // doesn't queue an upload.
+            try StoredPhoto.compact(Data(contentsOf: photo)).write(to: imageURL(for: item.id), options: .atomic)
         } else if item.hasImage {
             throw CocoaError(.fileReadNoSuchFile)
         } else {
@@ -108,7 +112,7 @@ final class InventoryStore: ObservableObject {
             for entry in additions {
                 if let photo = entry.photo {
                     let url = imageURL(for: entry.item.id)
-                    try photo.write(to: url, options: .atomic)
+                    try StoredPhoto.compact(photo).write(to: url, options: .atomic)
                     written.append(url)
                 }
             }
@@ -141,12 +145,14 @@ final class InventoryStore: ObservableObject {
     private func commit(_ updated: [InventoryItem]) throws {
         try JSONEncoder().encode(updated).write(to: jsonURL, options: .atomic)
         items = updated
+        loadedSafely = true
     }
 
     private func load() {
         guard let data = try? Data(contentsOf: jsonURL),
               var decoded = try? JSONDecoder().decode([InventoryItem].self, from: data)
         else { return }
+        loadedSafely = true
         // "Brand" used to be a separate classification field; it's the
         // Brand / Manufacturer field now.
         for index in decoded.indices {
