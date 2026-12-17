@@ -10,8 +10,12 @@ struct LabelSheet: View {
     @EnvironmentObject private var center: PrintCenter
     @EnvironmentObject private var store: InventoryStore
     let item: InventoryItem
+    @AppStorage("labelStyle") private var savedStyle = LabelStyle.classic.rawValue
+    private var style: LabelStyle { LabelStyle(saved: savedStyle) }
     @State private var showInventory = false
     @State private var printError: String?
+    /// Whether the item was saved when this sheet opened.
+    @State private var wasSaved: Bool?
     #if os(macOS)
     @State private var choosingPrinter = false
     #endif
@@ -22,10 +26,10 @@ struct LabelSheet: View {
 
     private var preview: (image: CGImage, result: LabelRenderer.Result)? {
         // Render at 4× the printer resolution so the preview shows the real dot layout.
-        guard let image = LabelRenderer.bitmap(for: item, dpi: CGFloat(dpi), scale: 4),
+        guard let image = LabelRenderer.bitmap(for: item, dpi: CGFloat(dpi), scale: 4, style: style),
               let scratch = makeGrayContext(width: 1, height: 1) else { return nil }
         // Runs the layout once more just to read its notes.
-        let result = LabelRenderer.draw(item, in: scratch, dpi: CGFloat(dpi))
+        let result = LabelRenderer.draw(item, in: scratch, dpi: CGFloat(dpi), style: style)
         return (image, result)
     }
 
@@ -46,6 +50,9 @@ struct LabelSheet: View {
         #endif
     }
 
+    /// Set if the item was archived or deleted while this sheet was open.
+    private var blocked: String? { center.problem(for: item, wasSaved: wasSaved) }
+
     private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -57,6 +64,12 @@ struct LabelSheet: View {
                 Text("1-5/8\" × 1-3/16\"")
                     .foregroundColor(.secondary)
             }
+
+            Picker("Style", selection: Binding(get: { style }, set: { savedStyle = $0.rawValue })) {
+                ForEach(LabelStyle.available) { Text($0.name).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 320)
 
             if let preview = preview {
                 HStack {
@@ -84,17 +97,19 @@ struct LabelSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             Button {
-                center.enqueue(LabelJob(item: item, store: store))
+                center.enqueue(LabelJob(item: item, store: store, style: style))
                 dismiss()
             } label: {
                 Label("Add to Queue", systemImage: "text.badge.plus")
             }
             .buttonStyle(.bordered)
-            if let error = printError ?? center.error {
+            .disabled(blocked != nil)
+            if let error = blocked ?? printError ?? center.error {
                 Text(error).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
             }
             actions
         }
+        .onAppear { if wasSaved == nil { wasSaved = store.items.contains { $0.id == item.id } } }
         .sheet(isPresented: $showInventory) { PrintSheet() }
     }
 
@@ -108,7 +123,7 @@ struct LabelSheet: View {
     @ViewBuilder private var printOptions: some View {
         Button("Print through Inventory (SUPVAN)") {
             printError = nil
-            let job = LabelJob(item: item, store: store)
+            let job = LabelJob(item: item, store: store, style: style)
             if !center.printFromCard(job) { showInventory = true }
         }
         #if os(macOS)
@@ -128,7 +143,7 @@ struct LabelSheet: View {
                 .keyboardShortcut(.cancelAction)
             Button(center.sending ? "Printing…" : "Print…") { choosingPrinter = true }
                 .keyboardShortcut(.defaultAction)
-                .disabled(center.sending)
+                .disabled(center.sending || blocked != nil)
                 .confirmationDialog("How would you like to print?", isPresented: $choosingPrinter,
                                     titleVisibility: .visible) {
                     printOptions
@@ -145,22 +160,22 @@ struct LabelSheet: View {
         info.verticalPagination = .fit
         info.isHorizontallyCentered = true
         info.isVerticallyCentered = true
-        let operation = NSPrintOperation(view: LabelPrintView(item: item, dpi: CGFloat(dpi)), printInfo: info)
+        let operation = NSPrintOperation(view: LabelPrintView(item: item, dpi: CGFloat(dpi), style: style), printInfo: info)
         operation.jobTitle = fileName
         operation.showsPrintPanel = true
         operation.showsProgressPanel = true
         operation.printPanel.options.formUnion([.showsPaperSize, .showsOrientation, .showsScaling, .showsPreview])
-        let job = LabelJob(item: item, store: store)
-        if operation.run() { center.completed(job, on: operation.printInfo.printer.name) }
+        let job = LabelJob(item: item, store: store, style: style)
+        if operation.run() { center.completed(job, on: operation.printInfo.printer.name, confirmed: false) }
     }
 
     private func savePDF() {
-        guard let data = LabelRenderer.pdfData(for: item, dpi: CGFloat(dpi)) else { return }
+        guard let data = LabelRenderer.pdfData(for: item, dpi: CGFloat(dpi), style: style) else { return }
         save(data, type: .pdf, ext: "pdf")
     }
 
     private func savePNG() {
-        guard let data = LabelRenderer.pngData(for: item, dpi: CGFloat(dpi)) else { return }
+        guard let data = LabelRenderer.pngData(for: item, dpi: CGFloat(dpi), style: style) else { return }
         save(data, type: .png, ext: "png")
     }
 
@@ -175,8 +190,8 @@ struct LabelSheet: View {
     #else
     /// The label files, written to a temporary folder for sharing.
     private func exportURL(_ ext: String) -> URL? {
-        let data = ext == "pdf" ? LabelRenderer.pdfData(for: item, dpi: CGFloat(dpi))
-                                : LabelRenderer.pngData(for: item, dpi: CGFloat(dpi))
+        let data = ext == "pdf" ? LabelRenderer.pdfData(for: item, dpi: CGFloat(dpi), style: style)
+                                : LabelRenderer.pngData(for: item, dpi: CGFloat(dpi), style: style)
         guard let data = data else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(fileName + "." + ext)
         return (try? data.write(to: url)).map { url }
@@ -191,7 +206,7 @@ struct LabelSheet: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(center.sending)
+            .disabled(center.sending || blocked != nil)
             HStack(spacing: 12) {
                 if let pdf = exportURL("pdf") {
                     ShareLink(item: pdf) { Label("Share PDF", systemImage: "doc").frame(maxWidth: .infinity) }
@@ -209,7 +224,7 @@ struct LabelSheet: View {
     /// AirPrint (or any iOS printer) with the label PDF; it carries the 41.275 × 30.1625 mm size.
     private func printLabel() {
         printError = nil
-        guard let data = LabelRenderer.pdfData(for: item, dpi: CGFloat(dpi)) else {
+        guard let data = LabelRenderer.pdfData(for: item, dpi: CGFloat(dpi), style: style) else {
             printError = "Could not create the label PDF."
             return
         }
@@ -219,10 +234,10 @@ struct LabelSheet: View {
         let controller = UIPrintInteractionController.shared
         controller.printInfo = info
         controller.printingItem = data
-        let job = LabelJob(item: item, store: store)
+        let job = LabelJob(item: item, store: store, style: style)
         let presented = controller.present(animated: true) { _, completed, error in
             if let error = error { printError = error.localizedDescription; return }
-            if completed { center.completed(job, on: "System Print") }
+            if completed { center.completed(job, on: "System Print", confirmed: false) }
         }
         if !presented { printError = "Could not open AirPrint." }
     }

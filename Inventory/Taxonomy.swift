@@ -75,17 +75,21 @@ final class TaxonomyNode: Identifiable {
     /// Field ids printed on this classification's labels (inherited), e.g.
     /// ["strain", "genre", "weight", "brand"]. "brand" = the item's Brand / Manufacturer.
     let labelFields: [String]
+    /// Field ids allowed in from the levels above, or nil for all of them. Stops
+    /// a Battery under Cannabis from asking for Strain. Saved values are kept.
+    let inherits: [String]?
     let children: [TaxonomyNode]
     private(set) weak var parent: TaxonomyNode?
     /// Stable path id, e.g. "drugs-medicine/cannabis/cartridge" (built from the names).
     private(set) var id: String = ""
 
     init(_ name: String, _ glyph: Glyph?, fields: [FieldSpec], labelFields: [String] = [],
-         children: [TaxonomyNode]) {
+         inherits: [String]? = nil, children: [TaxonomyNode]) {
         self.name = name
         self.glyph = glyph
         self.fields = fields
         self.labelFields = labelFields
+        self.inherits = inherits
         self.children = children
         for child in children { child.parent = self }
     }
@@ -113,13 +117,20 @@ final class TaxonomyNode: Identifiable {
 
     /// Every field that applies here: inherited ones first.
     var allFields: [FieldSpec] {
-        var seen = Set<String>()
-        return path.flatMap(\.fields).filter { seen.insert($0.id).inserted }
+        path.reduce(into: [FieldSpec]()) { fields, node in
+            if let allowed = node.inherits { fields.removeAll { !allowed.contains($0.id) } }
+            fields += node.fields.filter { new in !fields.contains { $0.id == new.id } }
+        }
     }
 
     /// The label fields of the most specific level that sets any.
     var effectiveLabelFields: [String] {
-        path.reversed().first { !$0.labelFields.isEmpty }?.labelFields ?? []
+        // A boundary also ends inherited label lines.
+        for node in path.reversed() {
+            if !node.labelFields.isEmpty { return node.labelFields }
+            if node.inherits != nil { return [] }
+        }
+        return []
     }
 
     /// The nearest symbol on the way up (this node's, else its parent's…).
@@ -217,6 +228,13 @@ extension InventoryItem {
         }
     }
 
+    /// Saved values the current classification doesn't use, usually from an
+    /// earlier category. Never shown, printed or searched, and never removed.
+    var hiddenAttributeCount: Int {
+        let used = Set(classificationNode?.allFields.map(\.id) ?? [])
+        return (attributes ?? [:]).filter { !used.contains($0.key) && !$0.value.isEmpty }.count
+    }
+
     /// Lines printed on the item's label, from its classification's label fields.
     var labelDetails: [String] {
         guard let node = classificationNode else { return [] }
@@ -249,8 +267,8 @@ extension InventoryItem {
 /// Short helpers so TaxonomyCatalog.swift reads like an outline.
 enum T {
     static func node(_ name: String, _ glyph: Glyph? = nil, fields: [FieldSpec] = [],
-                     label: [String] = [], _ children: [TaxonomyNode] = []) -> TaxonomyNode {
-        TaxonomyNode(name, glyph, fields: fields, labelFields: label, children: children)
+                     label: [String] = [], inherits: [String]? = nil, _ children: [TaxonomyNode] = []) -> TaxonomyNode {
+        TaxonomyNode(name, glyph, fields: fields, labelFields: label, inherits: inherits, children: children)
     }
 
     static func multi(_ id: String, _ label: String, _ options: [ChoiceOption]) -> FieldSpec {

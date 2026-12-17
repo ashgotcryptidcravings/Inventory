@@ -6,7 +6,7 @@ import UserNotifications
 struct InventoryApp: App {
     @StateObject private var agents: AgentAccess
     @StateObject private var store: InventoryStore
-    @StateObject private var printer = PrintCenter()
+    @StateObject private var printer: PrintCenter
     @StateObject private var scanner = ScannerManager()
     @StateObject private var sync: CloudSync
     @Environment(\.scenePhase) private var scenePhase
@@ -20,6 +20,7 @@ struct InventoryApp: App {
         let store = InventoryStore()
         _agents = StateObject(wrappedValue: AgentAccess(store: store))
         _store = StateObject(wrappedValue: store)
+        _printer = StateObject(wrappedValue: PrintCenter(store: store))
         let sync = CloudSync(store: store)
         AppDelegate.sync = sync
         _sync = StateObject(wrappedValue: sync)

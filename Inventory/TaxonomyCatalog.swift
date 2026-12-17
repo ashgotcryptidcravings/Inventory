@@ -16,6 +16,9 @@ import SwiftUI
 //  • Fields are inherited: a Cartridge gets Cannabis's Strain/Genre/THC fields.
 //  • `label:` lists the field ids printed on that classification's labels
 //    ("brand" = the item's Brand / Manufacturer). Children inherit it.
+//  • `inherits:` limits which fields come from the levels above ([] = none).
+//    Use it where a branch is a different kind of thing than its parent.
+//    Values saved under fields that no longer apply stay with the item.
 //  • Brand isn't a field here: every item has a built-in Brand / Manufacturer.
 //  • Ids (field ids, option ids) and node names are what's saved with items:
 //    renaming a node or a field id later detaches existing items from it.
@@ -67,6 +70,19 @@ enum TaxonomyCatalog {
         T.option("halal", "Halal", .todo("moon.stars.fill"), tint: .teal),
         T.option("kosher", "Kosher", .todo("star.circle.fill"), tint: .indigo),
     ])
+
+    // MARK: Battery fields
+
+    static let batteryCapacity = T.text("battery-capacity", "Battery Capacity", "e.g. 650 mAh")
+    static let batterySize = T.text("battery-size", "Battery Size", "e.g. AA, 18650")
+    static let voltage = T.text("voltage", "Voltage", "e.g. 3.7 V")
+    static let connector = T.text("connector", "Connector", "e.g. 510, USB-C")
+    static let chemistry = T.choice("chemistry", "Chemistry", [
+        T.option("li-ion", "Lithium-Ion"), T.option("lipo", "Lithium Polymer"), T.option("lifepo4", "LiFePO₄"),
+        T.option("nimh", "NiMH"), T.option("nicd", "NiCd"), T.option("alkaline", "Alkaline"),
+        T.option("lithium", "Lithium (non-rechargeable)"), T.option("lead-acid", "Lead-Acid"),
+    ])
+    static let rechargeable = T.choice("rechargeable", "Rechargeable", [T.option("yes", "Yes"), T.option("no", "No")])
 
     // MARK: Cannabis fields
 
@@ -163,9 +179,15 @@ enum TaxonomyCatalog {
                 T.node("Tincture", .todo("eyedropper.full")),
                 T.node("Topical", .todo("hand.raised.fill")),
                 T.node("Capsule", .todo("capsule.portrait.fill")),
-                T.node("Accessory", .todo("wrench.and.screwdriver.fill"), [
-                    T.node("Battery"), T.node("Grinder"), T.node("Papers / Cones"),
-                    T.node("Pipe / Bong"), T.node("Dab Rig / Torch"), T.node("Storage"),
+                // Equipment, not a product with a strain, potency or expiry date.
+                T.node("Accessory", .todo("wrench.and.screwdriver.fill"), fields: [model, color, condition],
+                       label: ["model", "brand"], inherits: [], [
+                    T.node("Battery", fields: [serial, batteryCapacity, chemistry, rechargeable, connector, voltage]),
+                    T.node("Grinder", fields: [size, material]),
+                    T.node("Papers / Cones", fields: [size, material, T.number("count", "Count")]),
+                    T.node("Pipe / Bong", fields: [size, material]),
+                    T.node("Dab Rig / Torch", fields: [size, material]),
+                    T.node("Storage", fields: [size, material]),
                 ]),
             ]),
             T.node("Over-the-Counter", .todo("cross.case.fill"), fields: [activeIngredient, strength], [
@@ -179,7 +201,7 @@ enum TaxonomyCatalog {
                 T.node("Herbal"), T.node("Melatonin"),
             ]),
             T.node("First Aid", .todo("bandage.fill"), [
-                T.node("Bandages"), T.node("Antiseptic"), T.node("Medical Device"),
+                T.node("Bandages"), T.node("Antiseptic"), T.node("Medical Device", fields: [model, serial]),
             ]),
             T.node("Nicotine & Tobacco", .todo("smoke.fill"), fields: [nicotineStrength, flavor], [
                 T.node("Disposable Vape", fields: [puffs]), T.node("Pods"), T.node("E-Liquid"),
@@ -273,9 +295,11 @@ enum TaxonomyCatalog {
                 T.node("Webcam"), T.node("Barcode Scanner"),
             ]),
             T.node("Cables & Chargers", .todo("cable.connector"), [
-                T.node("Cable"), T.node("Charger"), T.node("Power Bank"), T.node("Adapter / Dock"),
+                T.node("Cable", fields: [connector, T.text("length", "Length", "e.g. 2 m")]), T.node("Charger", fields: [connector]),
+                T.node("Power Bank", fields: [batteryCapacity, connector]), T.node("Adapter / Dock", fields: [connector]),
             ]),
-            T.node("Batteries", .todo("battery.100")),
+            T.node("Batteries", .todo("battery.100"),
+                   fields: [batterySize, batteryCapacity, chemistry, rechargeable, voltage]),
         ]),
 
         // ── Personal Care & Beauty ─────────────────────────────────────────
@@ -284,7 +308,7 @@ enum TaxonomyCatalog {
                 T.node("Cleanser"), T.node("Moisturizer"), T.node("Sunscreen"), T.node("Serum"),
             ]),
             T.node("Hair Care", .todo("comb.fill"), [T.node("Shampoo"), T.node("Conditioner"), T.node("Styling")]),
-            T.node("Oral Care", .todo("mouth.fill"), [T.node("Toothpaste"), T.node("Toothbrush"), T.node("Mouthwash"), T.node("Floss")]),
+            T.node("Oral Care", .todo("mouth.fill"), [T.node("Toothpaste"), T.node("Toothbrush", fields: [model, color], inherits: []), T.node("Mouthwash"), T.node("Floss")]),
             T.node("Deodorant", .todo("wind")),
             T.node("Body & Bath", .todo("drop.fill"), [T.node("Body Wash"), T.node("Soap"), T.node("Lotion")]),
             T.node("Shaving", .todo("scissors")),
@@ -299,15 +323,16 @@ enum TaxonomyCatalog {
             T.node("Cleaning", .todo("sparkles"), fields: [scent]),
             T.node("Laundry", .todo("tshirt"), fields: [scent]),
             T.node("Paper Goods", .todo("scroll.fill"), [T.node("Toilet Paper"), T.node("Paper Towels"), T.node("Tissues")]),
-            T.node("Kitchenware", .todo("flame.fill"), [
-                T.node("Cookware"), T.node("Utensils"), T.node("Appliance"), T.node("Dishes & Glasses"),
+            // Furnishings have no net amount.
+            T.node("Kitchenware", .todo("flame.fill"), inherits: ["location"], [
+                T.node("Cookware", fields: [size, material]), T.node("Utensils"), T.node("Appliance", fields: [model, serial, warranty]), T.node("Dishes & Glasses"),
                 T.node("Food Storage"),
             ]),
-            T.node("Furniture", .todo("bed.double.fill"), fields: [material, color]),
-            T.node("Decor", .todo("photo.artframe")),
-            T.node("Bedding & Linens", .todo("bed.double.fill")),
-            T.node("Lighting", .todo("lightbulb.fill"), fields: [T.text("bulb", "Bulb Type", "e.g. A19 LED")]),
-            T.node("Storage & Organization", .todo("archivebox.fill")),
+            T.node("Furniture", .todo("bed.double.fill"), fields: [material, color], inherits: ["location"]),
+            T.node("Decor", .todo("photo.artframe"), inherits: ["location"]),
+            T.node("Bedding & Linens", .todo("bed.double.fill"), fields: [size, material, color], inherits: ["location"]),
+            T.node("Lighting", .todo("lightbulb.fill"), fields: [T.text("bulb", "Bulb Type", "e.g. A19 LED")], inherits: ["location"]),
+            T.node("Storage & Organization", .todo("archivebox.fill"), fields: [size, material], inherits: ["location"]),
             T.node("Trash & Bags", .todo("trash.fill")),
         ]),
 
@@ -316,12 +341,12 @@ enum TaxonomyCatalog {
             T.node("Power Tools", .todo("bolt.circle.fill"), fields: [T.text("voltage", "Voltage / Battery", "e.g. 20V")]),
             T.node("Hand Tools", .todo("wrench.fill")),
             T.node("Measuring", .todo("ruler.fill")),
-            T.node("Fasteners", .todo("screwdriver.fill"), fields: [size, T.number("qty-box", "Per Box")]),
+            T.node("Fasteners", .todo("screwdriver.fill"), fields: [size, T.number("qty-box", "Per Box")], inherits: ["location"]),
             T.node("Electrical", .todo("powerplug.fill")),
             T.node("Plumbing", .todo("drop.circle.fill")),
-            T.node("Paint & Finishing", .todo("paintbrush.fill"), fields: [color]),
+            T.node("Paint & Finishing", .todo("paintbrush.fill"), fields: [color, netAmount], inherits: ["location"]),
             T.node("Safety Gear", .todo("shield.lefthalf.filled")),
-            T.node("Adhesives & Tape", .todo("bandage")),
+            T.node("Adhesives & Tape", .todo("bandage"), fields: [netAmount], inherits: ["location"]),
         ]),
 
         // ── Clothing & Accessories ──────────────────────────────────────────
@@ -335,7 +360,7 @@ enum TaxonomyCatalog {
             T.node("Hats", .todo("graduationcap.fill")),
             T.node("Bags & Wallets", .todo("bag.fill")),
             T.node("Jewelry", .todo("crown.fill")),
-            T.node("Watches", .todo("clock.fill")),
+            T.node("Watches", .todo("clock.fill"), fields: [model, serial]),
             T.node("Eyewear", .todo("eyeglasses")),
         ]),
 
@@ -408,9 +433,9 @@ enum TaxonomyCatalog {
         // ── Pets ────────────────────────────────────────────────────────────
         T.node("Pets", .todo("pawprint.fill"), fields: [T.text("pet", "For Pet"), expires], [
             T.node("Food & Treats", .todo("fork.knife"), fields: [flavor, netAmount]),
-            T.node("Toys", .todo("circle.circle.fill")),
+            T.node("Toys", .todo("circle.circle.fill"), inherits: ["pet"]),
             T.node("Health & Medicine", .todo("cross.case.fill"), fields: [strength]),
-            T.node("Supplies & Bedding", .todo("bed.double.fill")),
+            T.node("Supplies & Bedding", .todo("bed.double.fill"), fields: [size], inherits: ["pet"]),
             T.node("Grooming", .todo("comb.fill")),
         ]),
 
@@ -427,8 +452,8 @@ enum TaxonomyCatalog {
         // ── Baby & Kids ─────────────────────────────────────────────────────
         T.node("Baby & Kids", .todo("person.2.fill"), fields: [size, expires], [
             T.node("Diapers & Wipes", .todo("circle.dotted")),
-            T.node("Formula & Baby Food", .todo("drop")),
-            T.node("Clothing", .todo("tshirt")),
+            T.node("Formula & Baby Food", .todo("drop"), fields: [netAmount, flavor], inherits: ["expires"]),
+            T.node("Clothing", .todo("tshirt"), fields: [color], inherits: ["size"]),
             T.node("Gear", .todo("cart.fill")),
         ]),
 
@@ -458,7 +483,7 @@ enum TaxonomyCatalog {
             T.node("Legal", .todo("building.columns.fill")),
             T.node("Medical Records", .todo("heart.text.square.fill")),
             T.node("Warranties & Receipts", .todo("doc.plaintext.fill")),
-            T.node("Photos", .todo("photo.fill")),
+            T.node("Photos", .todo("photo.fill"), inherits: []),
         ]),
 
         // ── Other ───────────────────────────────────────────────────────────

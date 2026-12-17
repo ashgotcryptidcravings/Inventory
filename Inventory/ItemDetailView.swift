@@ -11,6 +11,11 @@ struct ItemDetailView: View {
     private let original: InventoryItem
     private let isNew: Bool
     private let onClose: () -> Void
+    /// Leaves the editor and shows another saved item.
+    private let onOpen: (UUID) -> Void
+    /// Called instead of onClose when a new item with a code was saved.
+    private let onAdded: (UUID) -> Void
+    @State private var saved = false
     @Binding private var isBusy: Bool
     /// Increments when the window's back button is pressed.
     private let backRequests: Int
@@ -22,6 +27,9 @@ struct ItemDetailView: View {
     @State private var draft: InventoryItem
     @State private var pendingImage: PlatformImage?
     @State private var scanningCode = false
+    @State private var generating = false
+    /// The identifier made in this editor, until another code replaces it.
+    @State private var generated: GeneratedCode?
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var photoPickerItem: PhotosPickerItem?
@@ -38,7 +46,10 @@ struct ItemDetailView: View {
         #endif
     }
     private var photoSide: CGFloat { stacked ? 240 : 380 }
-    @State private var worthText: String
+    @State private var worth: WorthInput
+    @State private var originalWorth: WorthInput
+    /// Built once per editor from the other saved items.
+    @State private var catalog: ObjectCatalog?
     @State private var stockText: String
     @State private var showSaveDialog = false
     @State private var barcodeText: String
@@ -58,7 +69,7 @@ struct ItemDetailView: View {
     @State private var testPreset = false
     /// Follows testPreset, but on its own animation so only the colors fade.
     @State private var purpleTheme = false
-    @State private var presetBackup: (draft: InventoryItem, code: String, worth: String, stock: String, image: PlatformImage?)?
+    @State private var presetBackup: (draft: InventoryItem, code: String, worth: WorthInput, stock: String, image: PlatformImage?)?
 
     /// The Test preset's photo, bundled in every build.
     private static let testImage = Bundle.main.url(forResource: "TestData", withExtension: "jpg")
@@ -77,22 +88,44 @@ struct ItemDetailView: View {
 
     init(item: InventoryItem, isNew: Bool, isBusy: Binding<Bool> = .constant(false),
          backRequests: Int = 0, takesScans: Binding<Bool> = .constant(false),
-         hasUnsaved: Binding<Bool> = .constant(false), onClose: @escaping () -> Void) {
+         hasUnsaved: Binding<Bool> = .constant(false), onOpen: @escaping (UUID) -> Void = { _ in },
+         onAdded: ((UUID) -> Void)? = nil, onClose: @escaping () -> Void) {
         original = item
         self.isNew = isNew
         self.onClose = onClose
+        self.onOpen = onOpen
+        self.onAdded = onAdded ?? { _ in onClose() }
         self.backRequests = backRequests
         _isBusy = isBusy
         _takesScans = takesScans
         _hasUnsaved = hasUnsaved
         _barcodeText = State(initialValue: item.barcode ?? "")
         _draft = State(initialValue: item)
-        _worthText = State(initialValue: item.averageWorth.map { String(format: "%.2f", $0) } ?? "")
+        let worth = WorthInput(item, preferred: Money.saved)
+        _worth = State(initialValue: worth)
+        _originalWorth = State(initialValue: worth)
         _stockText = State(initialValue: item.stockAmount.map { String($0) } ?? "")
     }
 
     private var hasChanges: Bool {
-        draft != original || pendingImage != nil
+        draft != original || pendingImage != nil || stockText != original.stockText || worth != originalWorth
+    }
+
+    private var stockChanged: Bool { stockText != original.stockText && !testPreset }
+
+    private var stale: Bool {
+        !isNew && store.items.first(where: { $0.id == original.id }) != original
+    }
+
+    private var valid: Bool {
+        validStock && (try? worth.applied(to: draft, original: originalWorth)) != nil
+    }
+
+    private var validStock: Bool {
+        guard !stale else { return false }
+        guard stockChanged else { return true }
+        guard let action = try? StockAction.parse(stockText) else { return false }
+        return (try? draft.applyingStock(action)) != nil
     }
 
     var body: some View {
@@ -122,9 +155,19 @@ struct ItemDetailView: View {
         }
         .sheet(isPresented: $scanningCode) {
             CameraScanView { scan in
+                guard !isItemLink(scan.value) else { return }
                 barcodeText = scan.value
                 if let kind = scan.kind { draft.codeType = kind.rawValue }
             }
+        }
+        .sheet(isPresented: $generating) {
+            GenerateCodeView(item: draft, isNew: isNew, onUse: { made in
+                generated = made
+                barcodeText = made.code
+                draft.barcode = made.code
+                // Explicit, so the number is never taken for a retail barcode.
+                draft.codeType = CodeKind.qr.rawValue
+            }, onOpen: onOpen)
         }
         #if os(iOS)
         .photosPicker(isPresented: $showPhotoLibrary, selection: $photoPickerItem, matching: .images)
@@ -144,18 +187,23 @@ struct ItemDetailView: View {
         .onChange(of: isNew && step == .code) { takesScans = $0 }
         .onDisappear { takesScans = false; hasUnsaved = false }
         .onReceive(scanner.scans) { scan in
-            guard isNew && step == .code else { return }
+            guard isNew && step == .code && !generating, !isItemLink(scan.value) else { return }
             withAnimation(.easeOut(duration: 0.2)) {
                 barcodeText = scan.value
                 if let kind = scan.kind { draft.codeType = kind.rawValue }
             }
             Platform.successFeedback()
         }
-        .onAppear { isBusy = isNew || hasChanges; hasUnsaved = hasChanges }
+        .onAppear {
+            isBusy = isNew || hasChanges
+            hasUnsaved = hasChanges
+            if catalog == nil { catalog = ObjectCatalog(items: store.items.filter { $0.id != original.id }) }
+        }
         .onChange(of: isNew || hasChanges) { isBusy = $0 }
         .onChange(of: hasChanges) { hasUnsaved = $0 }
         .alert(item: $duplicate) { other in
-            Alert(title: Text("Barcode already in use"),
+            if other.isArchived { return archivedAlert(other) }
+            return Alert(title: Text("Barcode already in use"),
                   message: Text("\(other.name.isEmpty ? "Another item" : other.name) already has the barcode \(other.barcode ?? "")."),
                   dismissButton: .default(Text("OK")))
         }
@@ -163,7 +211,7 @@ struct ItemDetailView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Save", action: save)
-                    .disabled(!hasChanges)
+                    .disabled(!hasChanges || !valid)
                     .keyboardShortcut("s", modifiers: .command)
             }
         }
@@ -171,12 +219,20 @@ struct ItemDetailView: View {
         .confirmationDialog(isNew ? "Discard this new item?" : "Save changes to this item?",
                             isPresented: $showSaveDialog,
                             titleVisibility: .visible) {
-            if !isNew { Button("Save") { save() } }
+            if !isNew && valid { Button("Save") { save() } }
             Button(isNew ? "Discard Item" : "Discard Changes", role: .destructive) { onClose() }
             Button(isNew ? "Keep Editing" : "Cancel", role: .cancel) {}
         } message: {
             Text(isNew ? "What you've entered so far will be lost." : "Unsaved changes will be lost if you discard them.")
         }
+    }
+
+    /// A camera label holds another item's address, which is never a code.
+    private func isItemLink(_ value: String) -> Bool {
+        guard let id = ItemLink.id(in: value) else { return false }
+        if let other = store.items.first(where: { $0.id == id }), other.id != draft.id { duplicate = other }
+        else { store.storageError = "That label belongs to an item that isn't in this inventory." }
+        return true
     }
 
     // MARK: - Actions
@@ -202,14 +258,46 @@ struct ItemDetailView: View {
         }
     }
 
+    /// Another saved item with the draft's code. An archived match only matters
+    /// when this code is being assigned, so older records stay editable.
+    private var codeConflict: InventoryItem? {
+        guard let code = draft.barcode, let other = store.item(withBarcode: code, excluding: draft.id),
+              !(Taxonomy.isTest(draft.classification) && Taxonomy.isTest(other.classification)),
+              !other.isArchived || isNew || code != original.barcode else { return nil }
+        return other
+    }
+
+    private func archivedAlert(_ other: InventoryItem) -> Alert {
+        Alert(title: Text("Restore the archived item?"),
+              message: Text("\(other.displayName) is in the Archive with the code \(other.barcode ?? ""). "
+                            + (isNew ? "Restoring opens it and discards this new item."
+                                     : "Restoring returns it to your inventory. This item will then need a different code.")),
+              primaryButton: .default(Text("Restore")) {
+                  // Checked again here: it may have changed while the alert was open.
+                  if store.unarchive(other.id), isNew { onOpen(other.id) }
+              },
+              secondaryButton: .cancel())
+    }
+
     private func save() {
-        if let code = draft.barcode,
-           let other = store.item(withBarcode: code), other.id != draft.id,
-           !(Taxonomy.isTest(draft.classification) && Taxonomy.isTest(other.classification)) {
+        guard !saved else { return }   // a second tap while closing
+        if let other = codeConflict {
             duplicate = other
             return
         }
-        if store.upsert(draft, image: pendingImage) { onClose() }
+        do {
+            let action = stockChanged ? try StockAction.parse(stockText) : nil
+            var item = try worth.applied(to: draft, original: originalWorth)
+            if let made = generated, made.code == item.barcode {
+                item.codeOrigin = InventoryItem.generatedOrigin(made.format)
+            } else if item.barcode != original.barcode, original.codeOrigin != nil {
+                item.codeOrigin = InventoryItem.typedOrigin
+            }
+            if store.upsert(item, image: pendingImage, replacing: isNew ? nil : original, stock: action) {
+                saved = true
+                if isNew && draft.hasCode && !Taxonomy.isTest(draft.classification) { onAdded(draft.id) } else { onClose() }
+            }
+        } catch { store.storageError = error.localizedDescription }
     }
 
     #if os(macOS)
@@ -269,18 +357,13 @@ struct ItemDetailView: View {
         VStack(alignment: .leading, spacing: 14) {
             nameField
 
-            HStack(alignment: .top, spacing: 24) {
-                VStack(alignment: .leading, spacing: 14) {
-                    labeled("Logging Date") { loggingDateField }
-                    labeled("Average Worth") { worthField }
-                }
-
-                VStack(alignment: .leading, spacing: 14) {
-                    labeled("Brand / Manufacturer") { brandField }
-                    labeled("Stock Amount") { stockField }
-                }
+            labeled("Brand / Manufacturer") { brandField; brandSuggestions }
+            labeled("Logging Date") { loggingDateField }
+            labeled("Worth per Unit") { WorthField(input: $worth) }
+            if stale {
+                Text(StockProblem.stale.rawValue).foregroundColor(.orange)
             }
-
+            labeled("Stock Amount") { stockInput }
             labeled("Barcode / QR") { codeField }
             labeled("Classification") { classificationField }
             labeled("Description") { descriptionField }
@@ -296,8 +379,6 @@ struct ItemDetailView: View {
 
     private var brandField: some View { brandInput.inventoryFieldBox() }
     private var loggingDateField: some View { loggingDateInput.inventoryFieldBox() }
-    private var worthField: some View { worthInput.inventoryFieldBox() }
-    private var stockField: some View { stockInput.inventoryFieldBox() }
 
     private var brandInput: some View {
         TextField("i.e. Intel, Apple...", text: $draft.manufacturer)
@@ -310,27 +391,73 @@ struct ItemDetailView: View {
             .labelsHidden()
     }
 
-    private var worthInput: some View {
-        TextField("$X.XX", text: $worthText)
-            .textFieldStyle(.plain)
-            .onChange(of: worthText) { newValue in
-                let cleaned = newValue.filter { "0123456789.".contains($0) }
-                if cleaned != newValue { worthText = cleaned }
-                draft.averageWorth = Double(cleaned)
+    // MARK: Suggestions
+
+    /// Nothing is applied until one is tapped.
+    private var typeSuggestions: [ObjectCatalog.Suggestion] {
+        guard let catalog = catalog, !testPreset, !Taxonomy.isTest(draft.classification) else { return [] }
+        return catalog.suggestions(for: .init(name: draft.name, brand: draft.manufacturer,
+                                              model: draft.attributes?["model"] ?? "", code: draft.barcode,
+                                              classification: draft.classification))
+    }
+
+    @ViewBuilder private var brandSuggestions: some View {
+        let brands = testPreset ? [] : catalog?.brands(matching: draft.manufacturer) ?? []
+        if !brands.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(brands, id: \.self) { brand in
+                        Button(brand) { draft.manufacturer = brand }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Use brand \(brand)")
+                    }
+                }
             }
+        }
     }
 
     private var stockInput: some View {
-        TextField("XXXX Units", text: $stockText)
-            .textFieldStyle(.plain)
-            .onChange(of: stockText) { newValue in
-                let cleaned = newValue.filter { $0.isNumber }
-                if cleaned != newValue { stockText = cleaned }
-                draft.stockAmount = Int(cleaned)
-            }
+        // A remote edit can lock the count while this form is open. A stale
+        // save is also rejected by the store before any photo is written.
+        let current = isNew ? nil : store.items.first { $0.id == original.id }
+        return StockAmountField(item: current ?? draft, text: $stockText,
+                                preserveOriginal: !stockChanged)
+            .disabled(stale)
+    }
+
+    /// Only types that can hold the code. A saved type stays listed while it is
+    /// selected, so opening an older item never blanks or changes it.
+    private var codeKindOptions: some View {
+        // A generated number is never a retail barcode, whatever its length.
+        let kinds = CodeRenderer.kinds(for: draft.barcode ?? "").filter { !$0.isRetail || !codeIsGenerated }
+        return ForEach(CodeKind.allCases.filter { kinds.contains($0) || $0.rawValue == draft.codeType }) {
+            Text($0.name).tag(String?.some($0.rawValue))
+        }
+    }
+
+    private var codeIsGenerated: Bool {
+        guard let code = draft.barcode else { return false }
+        return generated?.code == code || (original.barcode == code && original.hasGeneratedCode)
+    }
+
+    /// Only while there is no code, or to change one just made here. Typed,
+    /// scanned and saved codes are left alone.
+    @ViewBuilder private var generateButton: some View {
+        if draft.barcode == nil || (generated != nil && generated?.code == draft.barcode) {
+            Button { generating = true } label: { Label("Generate Identifier…", systemImage: "number.square") }
+                .buttonStyle(.bordered)
+                .help("Make a code from the brand and name for an item without one")
+        }
     }
 
     private var codeField: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            codeEntry
+            generateButton
+        }
+    }
+
+    private var codeEntry: some View {
         HStack(spacing: 10) {
             TextField("Scan or type a barcode", text: $barcodeText)
                 .textFieldStyle(.plain)
@@ -349,7 +476,7 @@ struct ItemDetailView: View {
             Picker("Type", selection: $draft.codeType) {
                 Text("Auto (\(CodeKind.guess(for: draft.barcode ?? "").name))").tag(String?.none)
                 Divider()
-                ForEach(CodeKind.allCases) { Text($0.name).tag(String?.some($0.rawValue)) }
+                codeKindOptions
             }
             .labelsHidden()
             .frame(width: stacked ? 130 : 170)
@@ -359,7 +486,7 @@ struct ItemDetailView: View {
 
     private var classificationField: some View {
         ClassificationEditor(classification: $draft.classification,
-                             attributes: $draft.attributes)
+                             attributes: $draft.attributes, suggestions: typeSuggestions)
     }
 
     private var descriptionField: some View {
@@ -464,7 +591,7 @@ struct ItemDetailView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .keyboardShortcut(.defaultAction)
-            .disabled(isLastStep ? (!hasChanges && draft.barcode == nil) : stepIsEmpty)
+            .disabled(isLastStep ? (!valid || (!hasChanges && draft.barcode == nil)) : stepIsEmpty)
 
             // Always laid out, so the buttons don't jump while typing.
             HStack(spacing: 32) {
@@ -502,6 +629,7 @@ struct ItemDetailView: View {
                     FieldRow(label: "Brand", divider: false) { brandInput }
                 }
                 .presetLocked(testPreset)
+                brandSuggestions
                 testPresetCard
             }
             // Typing doesn't animate on its own; fade the card in and out.
@@ -510,7 +638,8 @@ struct ItemDetailView: View {
             codeStep
         case .kind:
             ClassificationEditor(classification: $draft.classification,
-                                 attributes: $draft.attributes, style: .tiles, accent: theme)
+                                 attributes: $draft.attributes, style: .tiles, accent: theme,
+                                 suggestions: typeSuggestions)
                 .presetLocked(testPreset)
         case .details:
             detailsStep.presetLocked(testPreset)
@@ -555,7 +684,7 @@ struct ItemDetailView: View {
     }
 
     private func applyTestPreset() {
-        presetBackup = (draft, barcodeText, worthText, stockText, pendingImage)
+        presetBackup = (draft, barcodeText, worth, stockText, pendingImage)
         pendingImage = Self.testImage
         draft.name = "Test"
         draft.manufacturer = "Test"
@@ -564,7 +693,7 @@ struct ItemDetailView: View {
         draft.attributes = Taxonomy.testAttributes()
         draft.codeType = nil
         // Worth and stock are stored as numbers, so they stay empty.
-        worthText = ""
+        worth = originalWorth
         stockText = ""
         // Every test object shares this code; save allows that between test objects.
         // Set the draft too: the code field only syncs while it's on screen.
@@ -577,7 +706,7 @@ struct ItemDetailView: View {
         guard let backup = presetBackup else { return }
         draft = backup.draft
         barcodeText = backup.code
-        worthText = backup.worth
+        worth = backup.worth
         stockText = backup.stock
         pendingImage = backup.image
         presetBackup = nil
@@ -587,10 +716,10 @@ struct ItemDetailView: View {
     private var detailsStep: some View {
             VStack(alignment: .leading, spacing: 16) {
                 FieldGroup {
-                    FieldRow(label: "Worth") { worthInput }
-                    FieldRow(label: "Stock") { stockInput }
                     FieldRow(label: "Logged", divider: false) { loggingDateInput }
                 }
+                labeled("Worth per Unit") { WorthField(input: $worth) }
+                labeled("Stock Amount") { stockInput }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Notes")
                         .font(.system(size: 13, weight: .semibold))
@@ -638,11 +767,14 @@ struct ItemDetailView: View {
                         .onChange(of: barcodeText) { newValue in
                             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
                             draft.barcode = trimmed.isEmpty ? nil : trimmed
+                            // A type picked earlier that can't hold this code goes back to Auto.
+                            if let kind = CodeKind(rawValue: draft.codeType ?? ""),
+                               !CodeRenderer.kinds(for: trimmed).contains(kind) { draft.codeType = nil }
                         }
                     Picker("Type", selection: $draft.codeType) {
                         Text("Auto").tag(String?.none)
                         Divider()
-                        ForEach(CodeKind.allCases) { Text($0.name).tag(String?.some($0.rawValue)) }
+                        codeKindOptions
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
@@ -652,6 +784,7 @@ struct ItemDetailView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
             }
+            generateButton
         }
     }
 
@@ -665,12 +798,15 @@ struct ItemDetailView: View {
                     .frame(maxWidth: .infinity)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.fieldBackground))
                     .transition(.scale(scale: 0.96).combined(with: .opacity))
-                if let other = store.item(withBarcode: code), other.id != draft.id,
-                   !(Taxonomy.isTest(draft.classification) && Taxonomy.isTest(other.classification)) {
-                    Label("\(other.name.isEmpty ? "Another item" : other.name) already uses this code.",
+                if let other = codeConflict {
+                    Label(other.isArchived ? "\(other.displayName) in the Archive uses this code."
+                                           : "\(other.name.isEmpty ? "Another item" : other.name) already uses this code.",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: 14))
                         .foregroundColor(.orange)
+                    if other.isArchived {
+                        Button("Review Archived Item…") { duplicate = other }.buttonStyle(.bordered)
+                    }
                 }
             }
     }
@@ -771,5 +907,74 @@ struct ItemDetailView: View {
                 .foregroundColor(.white)
             content()
         }
+    }
+}
+
+/// The text is a draft. Only Save can apply a parsed transition to the store.
+struct StockAmountField: View {
+    let item: InventoryItem
+    @Binding var text: String
+    var restocking = false
+    var preserveOriginal = false
+    @FocusState private var focused: Bool
+
+    private var amount: Int? {
+        guard let action = try? StockAction.parse(text), case .amount(let count) = action else { return nil }
+        return count ?? 0
+    }
+
+    private var result: String {
+        if preserveOriginal { return item.stockStatusName }
+        do {
+            let action = try StockAction.parse(text, restocking: restocking)
+            return try item.applyingStock(action).stockStatusName
+        } catch { return error.localizedDescription }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if item.stockLocked {
+                Text("Last known amount · \(item.stockDescription)").inventoryFieldBox()
+                Text(StockProblem.locked.rawValue).font(.callout).foregroundColor(.secondary)
+            } else if item.status != nil && item.itemStatus == nil {
+                Text(item.stockDescription)
+                Text(StockProblem.unsupported.rawValue).font(.callout)
+            } else {
+                HStack(spacing: 10) {
+                    TextField(restocking ? "Positive amount" : "Unspecified", text: $text)
+                        .textFieldStyle(.plain)
+                        .focused($focused)
+                        .accessibilityLabel("Stock Amount")
+                        .inventoryFieldBox()
+                        #if os(iOS)
+                        .keyboardType(.numberPad)
+                        .toolbar {
+                            ToolbarItemGroup(placement: .keyboard) {
+                                if focused {
+                                    Spacer()
+                                    Button("Done") { focused = false }
+                                }
+                            }
+                        }
+                        #endif
+                    Button { step(-1) } label: { Image(systemName: "minus").frame(width: 28, height: 30) }
+                        .disabled((amount ?? 0) <= (restocking ? 1 : 0))
+                        .accessibilityLabel("Decrease stock")
+                    Button { step(1) } label: { Image(systemName: "plus").frame(width: 28, height: 30) }
+                        .disabled((amount ?? StockAction.range.upperBound) >= StockAction.range.upperBound)
+                        .accessibilityLabel("Increase stock")
+                }
+                .buttonStyle(.bordered)
+                Text(result)
+                    .font(.callout)
+                    .foregroundColor(.placeholderBlue)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func step(_ delta: Int) {
+        guard let amount = amount, StockAction.range.contains(amount + delta) else { return }
+        text = String(amount + delta)
     }
 }

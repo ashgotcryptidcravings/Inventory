@@ -17,15 +17,23 @@ struct ContentView: View {
     /// The open editor has unsaved input; Back turns red and asks first.
     @State private var detailHasUnsaved = false
     @State private var sheet: ScannerSheet?
+    @State private var stockRequest: StockRequest?
 
     enum ScannerSheet: Identifiable {
-        case pairing, config, camera, printing
+        case pairing, config, camera, printing, value
+        /// The Archive, opened with the list's current search.
+        case archive(String)
+        /// One item's label. True right after New Item Setup saved it.
+        case itemLabel(UUID, Bool)
         case data(URL?)
         case label(InventoryItem)
         var id: String {
             switch self {
             case .data: return "data"
+            case .archive: return "archive"
+            case .itemLabel(let id, _): return "item-label-\(id)"
             case .printing: return "printing"
+            case .value: return "value"
             case .pairing: return "pairing"
             case .config: return "config"
             case .camera: return "camera"
@@ -53,6 +61,16 @@ struct ContentView: View {
                 ItemDetailView(item: item, isNew: editingIsNew, isBusy: $detailIsBusy,
                                backRequests: backRequests, takesScans: $detailTakesScans,
                                hasUnsaved: $detailHasUnsaved,
+                               onOpen: { id in
+                                   editing = nil
+                                   detailIsBusy = false
+                                   showInPanel(id, newItem: nil)
+                               },
+                               onAdded: { id in
+                                   editing = nil
+                                   detailIsBusy = false
+                                   openLabel(id, justAdded: true)
+                               },
                                onClose: { editing = nil; detailIsBusy = false })
                     .id(item.id)
             } else {
@@ -68,7 +86,12 @@ struct ContentView: View {
                              onEdit: { item in
                                  editingIsNew = false
                                  editing = item
-                             })
+                             },
+                             onStock: { stockRequest = $0 },
+                             onPrint: { sheet = .label($0) },
+                             onLabel: { openLabel($0) },
+                             onArchive: { sheet = .archive($0) },
+                             onValue: { sheet = .value })
                     // The list makes room in one step instead of re-laying out
                     // its rows on every frame of the panel's slide.
                     .transaction { $0.animation = nil }
@@ -83,6 +106,7 @@ struct ContentView: View {
                                                 set: { if !$0 { closePanel() } })) {
                         if let panel = panelContent {
                             NavigationStackIfNeeded { panelView(panel, inSheet: true) }
+                                .sheet(item: $stockRequest) { StockSheet(request: $0) }
                         }
                     }
                     #if os(macOS)
@@ -95,15 +119,15 @@ struct ContentView: View {
                     #else
                     // A Bluetooth scanner in keyboard mode "types" into the app; catch
                     // that typing whenever no text field is being edited.
-                    .background(KeyboardScanCatcher(isActive: editing == nil && sheet == nil) {
+                    .background(KeyboardScanCatcher(isActive: editing == nil && sheet == nil && stockRequest == nil) {
                         scanner.emit($0)
                     })
                     #endif
             }
         }
-        .onChange(of: editing?.id) { id in
-            if id == nil { agents.editors.remove(editorWindow) }
-            else { agents.editors.insert(editorWindow) }
+        .onChange(of: editing != nil || stockRequest != nil) { busy in
+            if busy { agents.editors.insert(editorWindow) }
+            else { agents.editors.remove(editorWindow) }
         }
         .onDisappear { agents.editors.remove(editorWindow) }
         .overlay(alignment: .top) {
@@ -175,9 +199,15 @@ struct ContentView: View {
                 .disabled(editing != nil)
             }
         }
+        // A compact detail panel presents its own nested sheet on iPhone.
+        .sheet(item: Binding(get: { panelAsSheet && panelContent != nil ? nil : stockRequest },
+                             set: { stockRequest = $0 })) { StockSheet(request: $0) }
         .sheet(item: $sheet) { which in
             switch which {
             case .printing: PrintSheet()
+            case .value: WorthSummaryView()
+            case .archive(let search): ArchiveView(search: search)
+            case .itemLabel(let id, let added): LabelStatusView(id: id, justAdded: added)
             case .data(let url): InventoryDataView(initialBackup: url)
             case .pairing:
                 #if os(macOS)
@@ -199,10 +229,15 @@ struct ContentView: View {
                   secondaryButton: .cancel())
         }
         .alert("Inventory", isPresented: Binding(
-            get: { sheet == nil && (sync.sharingError != nil || store.storageError != nil) },
+            get: { sheet == nil && stockRequest == nil && (sync.sharingError != nil || store.storageError != nil) },
             set: { if !$0 { sync.sharingError = nil; store.storageError = nil } }
         )) { Button("OK") {} } message: { Text(sync.sharingError ?? store.storageError ?? "") }
         .onReceive(scanner.scans) { handleScan($0) }
+        // Both do nothing until a host is approved (see ItemLink).
+        .onOpenURL { url in if let id = ItemLink.id(in: url.absoluteString) { openLink(id) } }
+        .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+            if let url = activity.webpageURL, let id = ItemLink.id(in: url.absoluteString) { openLink(id) }
+        }
     }
 
     // MARK: - Scanning
@@ -225,11 +260,19 @@ struct ContentView: View {
                   },
                   onPrintLabel: {
                       let item = panel.item
-                      guard !Taxonomy.isTest(item.classification) else { return }
+                      guard !Taxonomy.isTest(item.classification), !item.isArchived else { return }
                       if inSheet { closePanel() }
                       DispatchQueue.main.async { sheet = .label(item) }
                   },
+                  onLabel: { openLabel(panel.item.id) },
+                  onStock: { stockRequest = $0 },
                   onClose: closePanel)
+    }
+
+    /// On iPhone the panel is itself a sheet, so it closes first.
+    private func openLabel(_ id: UUID, justAdded: Bool = false) {
+        if panelAsSheet { closePanel() }
+        DispatchQueue.main.async { sheet = .itemLabel(id, justAdded) }
     }
 
     private func closePanel() {
@@ -248,6 +291,9 @@ struct ContentView: View {
     }
 
     private func handleScan(_ scan: ScannedCode) {
+        guard stockRequest == nil else { return }
+        // The label sheet checks scans itself. It must not open another item.
+        if case .itemLabel = sheet { return }
         let code = scan.value
         // New Item Setup is waiting for this code; it fills the field itself.
         if editing != nil && detailTakesScans { return }
@@ -262,8 +308,11 @@ struct ContentView: View {
 
         // A new scan replaces whatever was displayed, including an editor with no changes.
         editing = nil
+        // An archived match opens in the panel too, which offers Restore or Cancel.
         if let existing = store.item(withBarcode: code) {
             showInPanel(existing.id, newItem: nil)
+        } else if let id = ItemLink.id(in: code) {
+            openLink(id)   // an item's address is never a new item's code
         } else {
             var item = InventoryItem()
             item.barcode = code
@@ -272,6 +321,23 @@ struct ContentView: View {
             scanner.signalNewItem()
             showInPanel(item.id, newItem: item)
         }
+    }
+
+    /// From the iPhone Camera or a scanned camera label. Archived items open with
+    /// their Restore prompt.
+    private func openLink(_ id: UUID) {
+        guard stockRequest == nil, editing == nil || !detailIsBusy else {
+            show(.init(text: "Save or discard the current item, then scan the label again.", isError: true))
+            return
+        }
+        guard store.items.contains(where: { $0.id == id }) else {
+            scanner.signalError()
+            show(.init(text: "That item isn't in this inventory. It may be in another one, not synced yet, or permanently deleted.", isError: true))
+            return
+        }
+        editing = nil
+        sheet = nil
+        DispatchQueue.main.async { showInPanel(id, newItem: nil) }
     }
 
     static let panelAnimation = Animation.easeOut(duration: 0.22)
@@ -310,15 +376,22 @@ struct ScanBanner: View {
 }
 
 /// All items as one list on Mac and iPhone. Tap opens the panel; long press
-/// (or right-click on Mac) offers Edit and Delete.
+/// (or right-click on Mac) offers stock, editing, printing and archiving.
 struct ItemListView: View {
     @EnvironmentObject var store: InventoryStore
     /// Room left on the right for the scan panel.
     var trailingInset: CGFloat = 0
     let onOpen: (InventoryItem, Bool) -> Void
     let onEdit: (InventoryItem) -> Void
+    let onStock: (StockRequest) -> Void
+    let onPrint: (InventoryItem) -> Void
+    let onLabel: (UUID) -> Void
+    let onArchive: (String) -> Void
+    let onValue: () -> Void
 
     @State private var search = ""
+    /// Not saved, so a forgotten filter can't hide items after a relaunch.
+    @State private var labelFilter = LabelFilter.any
     @AppStorage("codeFilter") private var codeFilter: CodeFilter = .all
 
     enum CodeFilter: String, CaseIterable, Identifiable {
@@ -329,15 +402,7 @@ struct ItemListView: View {
     }
 
     private var filtered: [InventoryItem] {
-        guard !search.isEmpty else { return store.items }
-        return store.items.filter {
-            $0.name.localizedCaseInsensitiveContains(search)
-            || $0.manufacturer.localizedCaseInsensitiveContains(search)
-            || $0.details.localizedCaseInsensitiveContains(search)
-            || ($0.barcode ?? "").localizedCaseInsensitiveContains(search)
-            || ($0.classificationNode?.pathName ?? "").localizedCaseInsensitiveContains(search)
-            || $0.attributeSummary.contains { $0.value.localizedCaseInsensitiveContains(search) }
-        }
+        store.activeItems.filter { labelFilter.includes($0) && $0.matches(search) }
     }
 
     // Missing and out-of-stock items sort to the top of each list.
@@ -345,7 +410,8 @@ struct ItemListView: View {
     private var withoutCode: [InventoryItem] { InventoryItem.prioritized(filtered.filter { !$0.hasCode }) }
 
     var body: some View {
-        let hasUncodedItems = store.items.contains { !$0.hasCode }
+        let hasUncodedItems = store.activeItems.contains { !$0.hasCode }
+        let archived = store.archivedItems.filter { $0.matches(search) }.count
         ScrollView {
             if hasUncodedItems {
                 Picker("Show", selection: $codeFilter) {
@@ -358,6 +424,7 @@ struct ItemListView: View {
                 .padding(.horizontal, 16)
                 .help("Show items with or without a barcode / QR code")
             }
+            if labelFilter != .any || store.activeItems.contains(where: \.hasCode) { labelMenu }
 
             LazyVStack(spacing: 8) {
                 switch hasUncodedItems ? codeFilter : .withCode {
@@ -369,6 +436,16 @@ struct ItemListView: View {
                 case .withoutCode:
                     rows(withoutCode)
                 }
+                if labelFilter != .any && filtered.isEmpty {
+                    Text("No items here are \(labelFilter.rawValue).").foregroundColor(.secondary).padding(.top, 30)
+                }
+                HStack(spacing: 10) {
+                    if archived > 0 { archiveButton(archived) }
+                    if search.isEmpty && store.activeItems.contains(where: { $0.worth != .blank }) {
+                        footerButton("Value", "banknote", help: "Totals by currency and the preferred currency", action: onValue)
+                    }
+                }
+                .padding(.top, 14)
             }
             .frame(maxWidth: 760)
             .padding(.horizontal, 16)
@@ -391,7 +468,64 @@ struct ItemListView: View {
     }
 }
 
+extension InventoryItem {
+    /// Shared by the list and the Archive. An empty search matches everything.
+    func matches(_ search: String) -> Bool {
+        search.isEmpty
+            || name.localizedCaseInsensitiveContains(search)
+            || manufacturer.localizedCaseInsensitiveContains(search)
+            || details.localizedCaseInsensitiveContains(search)
+            || (barcode ?? "").localizedCaseInsensitiveContains(search)
+            || (classificationNode?.pathName ?? "").localizedCaseInsensitiveContains(search)
+            || attributeSummary.contains { $0.value.localizedCaseInsensitiveContains(search) }
+            || labelMatchesSearch(search)
+    }
+
+    /// From the start of the condition's name, so "printer" doesn't find every
+    /// unprinted item.
+    private func labelMatchesSearch(_ search: String) -> Bool {
+        search.count >= 4 && hasCode && !Taxonomy.isTest(classification)
+            && labelConditionName.lowercased().hasPrefix(search.lowercased())
+    }
+}
+
 extension ItemListView {
+    private var labelMenu: some View {
+        Menu {
+            Picker("Label", selection: $labelFilter) {
+                ForEach(LabelFilter.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Label(labelFilter.rawValue, systemImage: "tag")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .foregroundColor(labelFilter == .any ? .secondary : .accentColor)
+        .padding(.top, 12)
+        .help("Filter by label condition")
+    }
+
+    func archiveButton(_ count: Int) -> some View {
+        footerButton(search.isEmpty ? "Archive (\(count))" : "\(count) archived \(count == 1 ? "match" : "matches")",
+                     "archivebox", help: "Review, restore or permanently delete archived items") { onArchive(search) }
+    }
+
+    private func footerButton(_ title: String, _ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundColor(.white.opacity(0.75))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Capsule().fill(Color.white.opacity(0.08)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
     @ViewBuilder
     func section(_ title: String, _ items: [InventoryItem]) -> some View {
         if !items.isEmpty {
@@ -420,16 +554,38 @@ extension ItemListView {
             .contextMenu {
                 // Test objects can only be viewed and deleted.
                 if !Taxonomy.isTest(item.classification) {
-                    Button { onEdit(item) } label: { Label("Edit", systemImage: "pencil") }
-                }
-                // The submenu is the confirmation: no alert has to appear while
-                // the context menu closes, which iOS can ignore.
-                Menu {
-                    Button(role: .destructive) { withAnimation { store.delete(item.id) } } label: {
-                        Label("Delete \(item.name.isEmpty ? "Item" : "\u{201C}\(item.name)\u{201D}")", systemImage: "trash")
+                    Button { onStock(StockRequest(item: item, mode: .amount)) } label: {
+                        Label("Stock Amount · \(item.stockDescription)", systemImage: "number")
                     }
-                } label: {
-                    Label("Delete", systemImage: "trash")
+                    Menu {
+                        StockStatusActions(item: item, onStock: onStock)
+                    } label: {
+                        Label("Stock Status · \(item.stockStatusName)", systemImage: "checkmark.circle")
+                    }
+                    Button { onEdit(item) } label: { Label("Edit Details", systemImage: "pencil") }
+                    Button { onPrint(item) } label: { Label("Print Label", systemImage: "printer") }
+                        .disabled(!item.hasCode)
+                    if item.hasCode {
+                        Button { onLabel(item.id) } label: {
+                            Label("Label · \(item.labelConditionName)", systemImage: "tag")
+                        }
+                    }
+                }
+                if Taxonomy.isTest(item.classification) {
+                    // The submenu is the confirmation: no alert has to appear while
+                    // the context menu closes, which iOS can ignore.
+                    Menu {
+                        Button(role: .destructive) { withAnimation { _ = store.delete(item.id) } } label: {
+                            Label("Delete \(item.name.isEmpty ? "Item" : "\u{201C}\(item.name)\u{201D}")", systemImage: "trash")
+                        }
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                } else {
+                    // Reversible, so no confirmation. The Archive button appears below the list.
+                    Button { withAnimation { _ = store.delete(item.id) } } label: {
+                        Label("Move to Archive", systemImage: "archivebox")
+                    }
                 }
             }
         }
@@ -476,7 +632,7 @@ struct ItemRow: View {
                 Text(subtitle)
                     .font(.system(size: 13))
                     .foregroundColor(.white.opacity(0.7))
-                    .lineLimit(1)
+                    .lineLimit(codeBelowName ? 2 : 1)   // a narrow row would cut off the price
                 if codeBelowName, let code = item.barcode, !code.isEmpty {
                     Text(Self.shortened(code))
                         .font(.system(size: 12, design: .monospaced))
@@ -545,7 +701,10 @@ struct ItemRow: View {
 
     private var subtitle: String {
         let date = item.loggingDate.formatted(date: .numeric, time: .omitted)
-        let parts = [item.itemStatus?.name, item.manufacturer.isEmpty ? nil : item.manufacturer, date]
+        let label = item.labelWarning ? "Unlabeled" : item.labelCondition == .damaged ? "Label Damaged" : nil
+        let worth = item.averageWorth.map { Money.text(Decimal(amount: $0), currency: item.currency) }
+        let parts = [item.itemStatus?.name, label, item.stockAmount == nil ? nil : item.stockDescription, worth,
+                     item.manufacturer.isEmpty ? nil : item.manufacturer, date]
         return parts.compactMap { $0 }.joined(separator: " · ")
     }
 }

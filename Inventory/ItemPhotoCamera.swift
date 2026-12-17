@@ -45,7 +45,7 @@ private final class PhotoSession: NSObject, AVCapturePhotoCaptureDelegate {
     private var controls: CameraControls? // Camera Control zoom, light and exposure (iOS 18)
     /// Main thread: the Camera Control's Light picker. Set before start.
     var onLightPicker: (Bool) -> Void = { _ in }
-    private(set) var hasCameraControl = false // written before start's completion
+    var onFullscreen: (Bool) -> Void = { _ in }
     private var stopped = false
     private let result: (UIImage?) -> Void
     private var capturedImage: UIImage? // Only accessed by the single shot's delegate callbacks.
@@ -65,6 +65,7 @@ private final class PhotoSession: NSObject, AVCapturePhotoCaptureDelegate {
             self.device = camera
             self.session.startRunning()
             let running = self.session.isRunning && self.output.connection(with: .video)?.isActive == true
+            cameraControlLog("Photo camera running \(running)")
             let light = camera.hasTorch && camera.isTorchAvailable
             DispatchQueue.main.async { completion(running, light) }
         }
@@ -78,8 +79,7 @@ private final class PhotoSession: NSObject, AVCapturePhotoCaptureDelegate {
         if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
         guard session.canAddOutput(output) else { return false }
         session.addOutput(output)
-        controls = CameraControls(session: session) { _ in }
-        hasCameraControl = controls != nil
+        controls = CameraControls(session: session) { [weak self] full in self?.onFullscreen(full) }
         var pickers = [CameraControls.Picker]()
         if input.device.hasTorch {
             pickers.append(.init(title: "Light", symbol: "flashlight.on.fill", options: ["Off", "On"], selected: 0) { [weak self] index in
@@ -95,6 +95,7 @@ private final class PhotoSession: NSObject, AVCapturePhotoCaptureDelegate {
             guard !self.stopped else { return }
             self.changeLight(enabled)
             let on = self.device?.torchMode == .on
+            self.controls?.select(picker: 0, index: on ? 1 : 0)
             DispatchQueue.main.async { completion(on) }
         }
     }
@@ -188,8 +189,7 @@ private final class ItemPhotoCamera: ObservableObject {
     @Published private(set) var attempt = PhotoAttempt()
     @Published private(set) var lightAvailable = false
     @Published private(set) var lightOn = false
-    /// The light is on the Camera Control instead of the screen.
-    @Published private(set) var cameraControl = false
+    @Published private(set) var controlsFullscreen = false
     @Published private(set) var image: UIImage?
     @Published private(set) var hardware: PhotoSession?
     private var position = AVCaptureDevice.Position.back
@@ -216,7 +216,14 @@ private final class ItemPhotoCamera: ObservableObject {
     private func open(_ token: UUID) {
         guard attempt.id == token, attempt.phase == .starting else { return }
         let camera = PhotoSession { [weak self] image in self?.received(image, token: token) }
-        camera.onLightPicker = { [weak self] enabled in self?.setLight(enabled) }
+        camera.onLightPicker = { [weak self] enabled in
+            guard self?.attempt.id == token else { return }
+            self?.setLight(enabled)
+        }
+        camera.onFullscreen = { [weak self] full in
+            guard self?.attempt.id == token, self?.hardware != nil else { return }
+            self?.controlsFullscreen = full
+        }
         hardware = camera
         limitWait(token, during: .starting)
         camera.start(position) { [weak self] running, light in
@@ -225,7 +232,6 @@ private final class ItemPhotoCamera: ObservableObject {
             guard self.attempt.advance(token, to: .ready) else { return }
             self.timeout?.cancel()
             self.lightAvailable = light
-            self.cameraControl = camera.hasCameraControl
         }
     }
 
@@ -272,6 +278,7 @@ private final class ItemPhotoCamera: ObservableObject {
 
     func interrupted(_ notification: Notification) {
         guard let current = hardware, notification.object as? AVCaptureSession === current.session else { return }
+        cameraControlLog("Photo camera interrupted or failed")
         fail(attempt.id, "Camera interrupted. Try again.")
     }
 
@@ -290,6 +297,7 @@ private final class ItemPhotoCamera: ObservableObject {
         timeout = nil
         hardware?.stop()
         hardware = nil
+        controlsFullscreen = false
         lightAvailable = false
         lightOn = false
     }
@@ -310,7 +318,7 @@ struct CameraPhotoPicker: View {
                 CameraPreview(session: hardware.session, onRotate: { interface in
                     if let video = AVCaptureVideoOrientation(interface) { camera.orientation = video }
                 }, gravity: .resizeAspect, onFocus: hardware.focus, onZoom: hardware.zoom,
-                onPress: { if camera.attempt.phase == .ready { camera.take() } })
+                onPress: camera.attempt.phase == .ready ? camera.take : nil)
                 .id(camera.attempt.id)
                 .allowsHitTesting(camera.attempt.phase == .ready)
             }
@@ -326,7 +334,7 @@ struct CameraPhotoPicker: View {
             HStack {
                 Button("Cancel") { camera.close(); dismiss() }
                 Spacer()
-                if camera.lightAvailable && !camera.cameraControl {
+                if camera.lightAvailable && !camera.controlsFullscreen {
                     Button(action: camera.toggleLight) {
                         Image(systemName: camera.lightOn ? "flashlight.on.fill" : "flashlight.off.fill")
                             .frame(width: 44, height: 44)

@@ -10,6 +10,29 @@ import UIKit
 /// Everything is drawn as vector graphics, and each bar/module is a whole number
 /// of printer dots wide (at the chosen printer resolution) so thermal printers
 /// reproduce the code exactly.
+enum LabelStyle: String, CaseIterable, Identifiable {
+    case classic
+    /// Bold name, category artwork and the ID on the left, upright PDF417 on the right.
+    case tag
+    /// Classic layout with a QR code the iPhone Camera can open.
+    case camera
+
+    var id: Self { self }
+    var name: String {
+        switch self {
+        case .classic: return "Classic"
+        case .tag: return "Bold Tag"
+        case .camera: return "iPhone Camera"
+        }
+    }
+    static var available: [LabelStyle] { allCases.filter { $0 != .camera || !ItemLink.hosts.isEmpty } }
+    /// A style saved by another version, or no longer available, prints as Classic.
+    init(saved: String?) {
+        let style = LabelStyle(rawValue: saved ?? "") ?? .classic
+        self = Self.available.contains(style) ? style : .classic
+    }
+}
+
 enum LabelRenderer {
     static let widthMM: CGFloat = 25.4 * 13 / 8
     static let heightMM: CGFloat = 25.4 * 19 / 16
@@ -24,43 +47,46 @@ enum LabelRenderer {
 
     // MARK: - Output
 
-    static func pdfData(for item: InventoryItem, dpi: CGFloat) -> Data? {
+    static func pdfData(for item: InventoryItem, dpi: CGFloat, style: LabelStyle = .classic) -> Data? {
         let data = NSMutableData()
         var box = CGRect(origin: .zero, size: size)
         guard let consumer = CGDataConsumer(data: data as CFMutableData),
               let ctx = CGContext(consumer: consumer, mediaBox: &box, nil)
         else { return nil }
         ctx.beginPDFPage(nil)
-        draw(item, in: ctx, dpi: dpi)
+        draw(item, in: ctx, dpi: dpi, style: style)
         ctx.endPDFPage()
         ctx.closePDF()
         return data as Data
     }
 
     /// A bitmap at the printer's resolution (or a multiple of it, for previews).
-    static func bitmap(for item: InventoryItem, dpi: CGFloat, scale: CGFloat = 1) -> CGImage? {
+    static func bitmap(for item: InventoryItem, dpi: CGFloat, scale: CGFloat = 1, style: LabelStyle = .classic) -> CGImage? {
         let pixelsPerPoint = dpi / 72 * scale
         let width = Int((size.width * pixelsPerPoint).rounded())
         let height = Int((size.height * pixelsPerPoint).rounded())
         guard let ctx = makeGrayContext(width: width, height: height) else { return nil }
         ctx.scaleBy(x: pixelsPerPoint, y: pixelsPerPoint)
-        draw(item, in: ctx, dpi: dpi)
+        draw(item, in: ctx, dpi: dpi, style: style)
         return ctx.makeImage()
     }
 
     /// PNG at 4× the printer resolution: same dot-exact geometry, but sharp on
     /// screen. Its resolution metadata still makes it 1⅝ × 1³⁄₁₆ inch.
-    static func pngData(for item: InventoryItem, dpi: CGFloat) -> Data? {
-        bitmap(for: item, dpi: dpi, scale: 4).flatMap { Inventory.pngData(from: $0, dpi: dpi * 4) }
+    static func pngData(for item: InventoryItem, dpi: CGFloat, style: LabelStyle = .classic) -> Data? {
+        bitmap(for: item, dpi: dpi, scale: 4, style: style).flatMap { Inventory.pngData(from: $0, dpi: dpi * 4) }
     }
 
     // MARK: - Drawing
 
     /// Draws the label with its origin at the bottom-left of `ctx` (in points).
     @discardableResult
-    static func draw(_ item: InventoryItem, in ctx: CGContext, dpi: CGFloat) -> Result {
+    static func draw(_ item: InventoryItem, in ctx: CGContext, dpi: CGFloat, style: LabelStyle = .classic) -> Result {
+        if style == .tag, item.hasCode { return drawTag(item, in: ctx, dpi: dpi) }
+        // The printed text stays the item's own code; only the symbol changes.
+        let link = style == .camera ? ItemLink.url(for: item.id) : nil
         let dot = 72 / dpi
-        let margin = mm(item.codeKind == .pdf417 ? 1.5 : 3)
+        let margin = mm(link == nil && item.codeKind == .pdf417 ? 1.5 : 3)
         let inner = CGRect(origin: .zero, size: size).insetBy(dx: margin, dy: margin)
         let code = item.barcode ?? ""
         var notes: [String] = []
@@ -70,8 +96,8 @@ enum LabelRenderer {
         ctx.fill(CGRect(origin: .zero, size: size))
         ctx.restoreGState()
 
-        var kind = item.codeKind
-        var grid = moduleGrid(code: code, kind: kind)
+        var kind = link == nil ? item.codeKind : .qr
+        var grid = moduleGrid(code: link ?? code, kind: kind)
         if let drawn = grid?.kind, drawn != kind { kind = drawn }
 
         // A 1D code needs ~10 empty modules on each side; if even 1 dot per module
@@ -215,6 +241,153 @@ enum LabelRenderer {
         return Result(kind: kind, notes: notes)
     }
 
+    // MARK: - Bold Tag
+
+    /// Laid out in whole printer dots. The symbol is placed first and everything
+    /// else has to fit around it, so the code is never shrunk or crowded.
+    private static func drawTag(_ item: InventoryItem, in ctx: CGContext, dpi: CGFloat) -> Result {
+        let dot = 72 / dpi
+        let code = item.barcode ?? ""
+        let width = (size.width / dot).rounded(.down), height = (size.height / dot).rounded(.down)
+        let margin: CGFloat = 16, gap: CGFloat = 14
+        func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
+            CGRect(x: x * dot, y: y * dot, width: w * dot, height: h * dot)
+        }
+        ctx.saveGState()
+        ctx.setFillColor(PlatformColor.white.cgColor)
+        ctx.fill(CGRect(origin: .zero, size: size))
+        ctx.restoreGState()
+
+        var notes = ["This style prints PDF417. Use a camera or a scanner that reads 2D codes."]
+        var kind = CodeKind.pdf417
+        var symbol = CGRect.zero   // in dots
+        let widest: CGFloat = 156
+        if let grid = uprightPDF417(code), CGFloat(grid.columns) * 2 <= height - 2 * margin,
+           CGFloat(grid.rows) * 6 <= widest {
+            // Two dots per module. Taller rows when there's room scan more easily.
+            let row: CGFloat = CGFloat(grid.rows) * 8 <= 120 ? 8 : 6
+            symbol = CGRect(x: 0, y: 0, width: CGFloat(grid.rows) * row, height: CGFloat(grid.columns) * 2)
+            symbol.origin = CGPoint(x: width - margin - symbol.width, y: ((height - symbol.height) / 2).rounded())
+            ctx.saveGState()
+            ctx.setShouldAntialias(false)
+            ctx.setFillColor(PlatformColor.black.cgColor)
+            for r in 0..<grid.rows {
+                for c in 0..<grid.columns where grid.dark[r * grid.columns + c] {
+                    ctx.fill(rect(symbol.minX + CGFloat(r) * row, symbol.minY + CGFloat(c) * 2, row, 2))
+                }
+            }
+            ctx.restoreGState()
+        } else if let grid = moduleGrid(code: code, kind: .qr) {
+            let cell = (widest / CGFloat(grid.columns)).rounded(.down)
+            guard cell >= 2 else {
+                notes = ["This code is too long for Bold Tag, so this label uses the Classic style."]
+                let classic = draw(item, in: ctx, dpi: dpi)
+                return Result(kind: classic.kind, notes: notes + classic.notes)
+            }
+            kind = .qr
+            notes = ["This code is too long for an upright PDF417, so this label uses a QR code. It holds the same value."]
+            let side = cell * CGFloat(grid.columns)
+            symbol = CGRect(x: width - margin - side, y: ((height - side) / 2).rounded(), width: side, height: side)
+            fill(grid, in: ctx, origin: CGPoint(x: symbol.minX * dot, y: symbol.minY * dot), cellWidth: cell * dot, cellHeight: cell * dot)
+        }
+
+        // Left column, clear of the symbol's quiet zone.
+        let left = margin, columnWidth = symbol.minX - gap - margin
+        let top = height - margin
+        withPlatformContext(ctx) {
+            let name = item.displayName
+            let nameArea = rect(left, margin, columnWidth, height * 0.42)
+            let nameHeight = drawText(name, in: nameArea, maxSize: 15, minSize: 6, weight: .heavy, alignment: .left,
+                                      maxLines: 3, measureOnly: true)
+            let nameDots = (nameHeight / dot).rounded(.up)
+            drawText(name, in: rect(left, top - nameDots, columnWidth, nameDots), maxSize: 15, minSize: 6,
+                     weight: .heavy, alignment: .left, maxLines: 3)
+
+            let free = top - nameDots - margin
+            let idDots = drawIdentifier(code, left: left, bottom: margin, width: columnWidth, limit: free - 6, dot: dot)
+            if idDots == 0 { notes.append("The ID is too long to print as text here. The symbol still holds all of it.") }
+            let bottom = margin + idDots + (idDots == 0 ? 0 : 8)
+            let art = CGRect(x: left, y: bottom, width: columnWidth, height: top - nameDots - 8 - bottom)
+            if art.height >= 28 { drawArtwork(item.classificationGlyph, in: art, dot: dot, ctx) }
+        }
+        return Result(kind: kind, notes: notes)
+    }
+
+    /// PDF417 with one grid row per codeword row, so each can be drawn at any height.
+    static func uprightPDF417(_ code: String) -> Grid? {
+        guard let image = CodeRenderer.pdf417(code, columns: 2), let grid = trimmed(image, .pdf417) else { return nil }
+        var rows = [ArraySlice<Bool>]()
+        for r in 0..<grid.rows {
+            let row = grid.dark[r * grid.columns..<(r + 1) * grid.columns]
+            // Neighboring codeword rows always differ.
+            if rows.last.map({ !$0.elementsEqual(row) }) ?? true { rows.append(row) }
+        }
+        return Grid(rows: rows.count, columns: grid.columns, dark: rows.flatMap { $0 }, kind: .pdf417)
+    }
+
+    /// Splits a long ID into lines. An all-digit line the length of a retail code
+    /// could be misread as one by the camera's printed digit reader, so avoid those.
+    static func identifierLines(_ code: String, limit: Int) -> [String] {
+        func split(_ length: Int) -> [String] {
+            let all = Array(code)
+            return stride(from: 0, to: all.count, by: length).map { String(all[$0..<min($0 + length, all.count)]) }
+        }
+        guard code.count > limit else { return [code] }
+        func safe(_ lines: [String]) -> Bool {
+            !lines.contains { [8, 12, 13].contains($0.count) && $0.allSatisfy(\.isNumber) }
+        }
+        return (max(4, limit - 6)...max(4, limit)).reversed().lazy.map(split).first(where: safe) ?? split(max(1, limit))
+    }
+
+    /// The whole ID or nothing. Returns its height in dots.
+    private static func drawIdentifier(_ code: String, left: CGFloat, bottom: CGFloat, width: CGFloat,
+                                       limit: CGFloat, dot: CGFloat) -> CGFloat {
+        for size in stride(from: CGFloat(8), through: 4.5, by: -0.25) {
+            let font = PlatformFont.monospacedSystemFont(ofSize: size, weight: .semibold)
+            let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
+            let lines = identifierLines(code, limit: Int(width * dot / advance))
+            let widest = lines.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+            let lineHeight = ((font.ascender - font.descender + font.leading) / dot).rounded(.up)
+            let height = lineHeight * CGFloat(lines.count)
+            // Prefer two lines or fewer until the smallest size.
+            guard widest <= width * dot, height <= limit, lines.count <= 2 || size == 4.5 || height <= limit * 0.4 else { continue }
+            for (index, line) in lines.enumerated() {
+                let y = bottom + height - lineHeight * CGFloat(index + 1)
+                drawString(line, in: CGRect(x: left * dot, y: y * dot, width: width * dot + 2, height: lineHeight * dot),
+                           attributes: [.font: font, .foregroundColor: PlatformColor.black])
+            }
+            return height
+        }
+        return 0
+    }
+
+    /// The category symbol over halftone dots that fade to the right. One-bit:
+    /// every dot is a whole number of printer dots.
+    private static func drawArtwork(_ glyph: Glyph?, in area: CGRect, dot: CGFloat, _ ctx: CGContext) {
+        let side = min(area.height, 72, area.width)
+        let icon = CGRect(x: area.minX, y: (area.midY - side / 2).rounded(), width: side, height: side)
+        let pitch: CGFloat = 7
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+        ctx.setFillColor(PlatformColor.black.cgColor)
+        var y = area.minY, odd = false
+        while y + 5 <= area.maxY {
+            var x = (glyph == nil ? area.minX : icon.maxX + 6) + (odd ? 3 : 0)
+            while x + 5 <= area.maxX {
+                let fade = (x - area.minX) / area.width
+                let size = max(1, (5 - fade * 5).rounded())
+                ctx.fill(CGRect(x: x * dot, y: y * dot, width: size * dot, height: size * dot))
+                x += pitch
+            }
+            y += pitch
+            odd.toggle()
+        }
+        ctx.restoreGState()
+        if let glyph = glyph {
+            drawGlyph(glyph, in: CGRect(x: icon.minX * dot, y: icon.minY * dot, width: side * dot, height: side * dot))
+        }
+    }
+
     // MARK: - Modules
 
     struct Grid {
@@ -226,7 +399,10 @@ enum LabelRenderer {
     /// The code's modules, trimmed of any built-in white border.
     static func moduleGrid(code: String, kind: CodeKind) -> Grid? {
         guard let (image, drawn) = CodeRenderer.image(for: code, kind: kind) else { return nil }
-        let cg = image
+        return trimmed(image, drawn)
+    }
+
+    private static func trimmed(_ cg: CGImage, _ drawn: CodeKind) -> Grid? {
         let w = cg.width, h = cg.height
         var px = [UInt8](repeating: 255, count: w * h)
         guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
@@ -423,9 +599,11 @@ enum LabelRenderer {
 final class LabelPrintView: NSView {
     private let item: InventoryItem
     private let dpi: CGFloat
+    private let style: LabelStyle
 
-    init(item: InventoryItem, dpi: CGFloat) {
+    init(item: InventoryItem, dpi: CGFloat, style: LabelStyle = .classic) {
         self.item = item
+        self.style = style
         self.dpi = dpi
         super.init(frame: CGRect(origin: .zero, size: LabelRenderer.size))
     }
@@ -434,7 +612,7 @@ final class LabelPrintView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        LabelRenderer.draw(item, in: ctx, dpi: dpi)
+        LabelRenderer.draw(item, in: ctx, dpi: dpi, style: style)
     }
 }
 #endif

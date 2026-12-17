@@ -45,7 +45,7 @@ final class CameraManager: NSObject, ObservableObject {
     private var textGap = 0.32 // analysis queue: pause after each OCR pass, scaled to its cost
     private var lastContrast = -Double.infinity
     private var lastSymbol = -Double.infinity
-    private var lastRecovery = -Double.infinity
+    private var pacer = ScanPacer()
     private var lastAnalysis = -Double.infinity
     private var previous: (value: String, time: Double)?
     // Analysis queue: anchor tracking and the tall-bar reader.
@@ -60,6 +60,32 @@ final class CameraManager: NSObject, ObservableObject {
     private var partialSeen = -Double.infinity
     private var published = Signal.clear
     private var active = false  // main thread only
+    /// Experimental curved label scanning. Off unless the user turns it on.
+    @Published private(set) var wrapGuide = WrapScan.Guide.idle
+    /// Its own queue and decoder, below the direct one. It can be slow without
+    /// ever delaying a normal scan.
+    private let wrapQueue = DispatchQueue(label: "inventory.camera.wrap", qos: .utility)
+    private let wrapRequest = VNDetectBarcodesRequest() // wrapQueue only
+    /// Single frames of thin tubes. Apart from turning, which can't wait for it.
+    private let tubeQueue = DispatchQueue(label: "inventory.camera.tube", qos: .utility)
+    private let tubeRequest = VNDetectBarcodesRequest() // tubeQueue only
+    private var wrap = WrapScan() // wrapQueue only
+    private var lastFlat = -Double.infinity // wrapQueue only
+    private var flatGap = 0.25 // wrapQueue only
+    private var flatRevision = 0 // wrapQueue only
+    private var publishedGuide = WrapScan.Guide.idle // wrapQueue only
+    // Analysis queue only.
+    private var wrapping = false
+    private var wrapBusy = false
+    private var tubeBusy = false
+    private var lastWrap = -Double.infinity
+    private var wrapGap = 1.0 / 30
+    private var wrapSpot: CurvedQR.Spot?
+    private var spotTime = -Double.infinity
+    private var lastTube = -Double.infinity
+    private var tubeGap = 0.2
+    /// Goes up on every reset, so a result from before it is ignored.
+    private var wrapRun = 0
     #if os(iOS)
     /// Back camera choices, offered only when this phone has them.
     enum Lens: String, CaseIterable, Identifiable {
@@ -97,8 +123,6 @@ final class CameraManager: NSObject, ObservableObject {
     private var controls: CameraControls?
     private var lensSlot: Int? // positions of our pickers on the Camera Control
     private var lightSlot: Int?
-    /// This phone has a Camera Control: the lens and light controls live there.
-    @Published private(set) var hasCameraControl = false
     /// The Camera Control's overlay is showing: hide the on-screen picker and message.
     @Published private(set) var controlsFullscreen = false
     private var macroZoom: CGFloat = 2
@@ -113,7 +137,11 @@ final class CameraManager: NSObject, ObservableObject {
 
     override init() {
         super.init()
-        if #available(iOS 16.0, macOS 13.0, *) { request.revision = VNDetectBarcodesRequestRevision3 }
+        if #available(iOS 16.0, macOS 13.0, *) {
+            request.revision = VNDetectBarcodesRequestRevision3
+            wrapRequest.revision = VNDetectBarcodesRequestRevision3
+            tubeRequest.revision = VNDetectBarcodesRequestRevision3
+        }
     }
 
     func start() {
@@ -135,11 +163,40 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    /// Main thread. Turning it off, like every other reset, drops the stored crops.
+    func setWrapping(_ on: Bool) {
+        analysis.async {
+            self.wrapping = on
+            self.resetWrap()
+        }
+    }
+
+    /// Analysis queue.
+    private func resetWrap() {
+        wrapRun += 1
+        wrapSpot = nil
+        wrapQueue.async {
+            self.wrap.reset()
+            self.flatRevision = 0
+            self.showWrap(.idle)
+        }
+    }
+
+    /// wrapQueue.
+    private func showWrap(_ guide: WrapScan.Guide) {
+        guard guide != publishedGuide else { return }
+        publishedGuide = guide
+        DispatchQueue.main.async { self.wrapGuide = self.active ? guide : .idle }
+    }
+
     func stop() {
         guard active else { return }
         active = false
+        setWrapping(false)
         #if os(macOS)
         backlight.restore()
+        #else
+        controlsFullscreen = false
         #endif
         capture.async {
             #if os(iOS)
@@ -154,6 +211,9 @@ final class CameraManager: NSObject, ObservableObject {
             do {
                 if self.session.inputs.isEmpty { try self.connect() }
                 self.session.startRunning()
+                #if os(iOS)
+                cameraControlLog("Scanner running \(self.session.isRunning)")
+                #endif
                 DispatchQueue.main.async {
                     if self.active { self.status = self.session.isRunning ? .scanning : .failed("Camera unavailable") }
                 }
@@ -228,10 +288,7 @@ final class CameraManager: NSObject, ObservableObject {
             metadata.metadataObjectTypes = types.filter(metadata.availableMetadataObjectTypes.contains)
             self.metadata = metadata
         }
-        controls = CameraControls(session: session) { [weak self] full in self?.controlsFullscreen = full }
         installControls(camera, lens: chosen ?? .wide)
-        let hasControl = controls != nil
-        DispatchQueue.main.async { self.hasCameraControl = hasControl }
         self.device = camera
         DispatchQueue.main.async { self.torchAvailable = camera.hasTorch }
         #endif
@@ -321,6 +378,12 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// Capture queue, inside the session configuration.
     private func installControls(_ camera: AVCaptureDevice, lens: Lens) {
+        if controls == nil {
+            controls = CameraControls(session: session) { [weak self] full in
+                guard let self = self, self.active else { return }
+                self.controlsFullscreen = full
+            }
+        }
         guard let controls = controls else { return }
         var pickers = [CameraControls.Picker]()
         lensSlot = nil
@@ -331,15 +394,19 @@ final class CameraManager: NSObject, ObservableObject {
             pickers.append(.init(title: "Lens", symbol: "camera.aperture", options: options.map(\.title),
                                  selected: options.firstIndex(of: lens) ?? 0) { [weak self] index in
                 guard index >= 0, index < options.count else { return }
-                self?.select(options[index])
+                guard let self = self, self.active else { return }
+                self.select(options[index])
             })
         }
         if camera.hasTorch {
             lightSlot = pickers.count
             pickers.append(.init(title: "Flashlight", symbol: "flashlight.on.fill", options: ["Off", "On"],
                                  selected: camera.torchMode == .on ? 1 : 0) { [weak self] index in
-                guard let self = self else { return }
-                self.capture.async { self.setTorch(index == 1) }
+                guard let self = self, self.active else { return }
+                self.capture.async {
+                    guard self.device === camera else { return }
+                    self.setTorch(index == 1)
+                }
             })
         }
         controls.install(device: camera, pickers: pickers)
@@ -391,6 +458,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     private func switchLens(to lens: Lens) {
         guard let camera = lensDevices[lens], let old = input, session.isRunning else { return }
+        analysis.async { self.resetWrap() }
         if camera != old.device {
             guard let new = try? AVCaptureDeviceInput(device: camera) else { return }
             setTorch(false)
@@ -448,7 +516,7 @@ final class CameraManager: NSObject, ObservableObject {
         case .portraitUpsideDown: mapped = .left
         default: return
         }
-        analysis.async { self.textOrientation = mapped }
+        analysis.async { self.textOrientation = mapped; self.resetWrap() }
     }
 
     /// Tap to focus. Stays continuous so moving the phone refocuses.
@@ -466,6 +534,7 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     func zoom(by scale: CGFloat) {
+        analysis.async { self.resetWrap() }   // sizes no longer match
         adjust { camera in
             let wide = camera.virtualDeviceSwitchOverVideoZoomFactors.first.map { CGFloat(truncating: $0) } ?? 1
             let upper = min(camera.maxAvailableVideoZoomFactor, wide * 6)
@@ -484,20 +553,47 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    func interruptionChanged(_ notification: Notification) {
+        guard active, notification.object as? AVCaptureSession === session else { return }
+        controlsFullscreen = false
+        if notification.name == .AVCaptureSessionWasInterrupted {
+            cameraControlLog("Scanner interrupted")
+            analysis.async { self.resetWrap() }
+            status = .starting
+            capture.async { self.setTorch(false) }
+            return
+        }
+        let current = lens
+        capture.async {
+            guard let camera = self.device else { return }
+            self.session.beginConfiguration()
+            self.installControls(camera, lens: current)
+            self.session.commitConfiguration()
+            if !self.session.isRunning { self.session.startRunning() }
+            cameraControlLog("Scanner resumed \(self.session.isRunning)")
+            DispatchQueue.main.async {
+                guard self.active else { return }
+                self.status = self.session.isRunning ? .scanning : .failed("Camera unavailable")
+            }
+        }
+    }
+
     func toggleTorch() {
-        let enabled = !torchOn
-        capture.async { self.setTorch(enabled) }
+        guard active, status == .scanning else { return }
+        capture.async { self.setTorch(self.device?.torchMode != .on) }
     }
 
     private func setTorch(_ enabled: Bool) {
-        guard let camera = device, camera.hasTorch else { return }
+        guard let camera = device, camera.hasTorch,
+              !enabled || (session.isRunning && !session.isInterrupted) else { return }
         do {
             try camera.lockForConfiguration()
             defer { camera.unlockForConfiguration() }
             if enabled { try camera.setTorchModeOn(level: 0.35) } else { camera.torchMode = .off }
-            if let slot = lightSlot { controls?.select(picker: slot, index: enabled ? 1 : 0) }
-            DispatchQueue.main.async { self.torchOn = enabled }
-        } catch { DispatchQueue.main.async { self.torchOn = false } }
+        } catch { cameraControlLog("Scanner torch adjustment failed") }
+        let on = camera.torchMode == .on
+        if let slot = lightSlot { controls?.select(picker: slot, index: on ? 1 : 0) }
+        DispatchQueue.main.async { self.torchOn = on }
     }
     #endif
 
@@ -547,6 +643,7 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         }
         #endif
         lastAnalysis = now
+        pacer.frame(at: now)
         defer { updateSignal(at: now) }
         if decode(VNImageRequestHandler(cvPixelBuffer: buffer, options: [:]), at: now, recovered: false) { return }
         let anchor = locate(buffer, at: now)
@@ -554,18 +651,24 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
             anchorSeen = now
             if readTallBars(buffer, anchor, at: now) { return }
         }
-        guard now - lastRecovery >= 0.16 else { return }
-        lastRecovery = now
-        if let anchor = anchor, now - lastCrop >= 0.24 {
+        if wrapping { readWrapped(buffer, anchor, at: now) }
+        let steps = pacer.steps(at: now)
+        guard !steps.isEmpty else { return }
+        let began = ProcessInfo.processInfo.systemUptime
+        defer {
+            let finished = ProcessInfo.processInfo.systemUptime
+            pacer.finished(at: finished, cost: finished - began)
+        }
+        if steps.contains(.crop), let anchor = anchor, now - lastCrop >= 0.24 {
             lastCrop = now
             if decodeAnchor(buffer, anchor, at: now) { return }
         }
-        if now - lastContrast >= 0.32 {
+        if steps.contains(.contrast), now - lastContrast >= 0.32 {
             lastContrast = now
             if retryFullFrame(buffer, at: now) { return }
         }
         readPrintedDigits(buffer, at: now)
-        guard let frame = ScanFrame(buffer) else { return }
+        guard steps.contains(.center), let frame = ScanFrame(buffer) else { return }
         #if os(macOS)
         let samples = stride(from: 0, to: frame.pixels.count, by: 127)
         let mean = Double(samples.reduce(0) { $0 + Int(frame.pixels[$1]) }) / Double((frame.pixels.count + 126) / 127)
@@ -577,6 +680,104 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         if let image = recovery.enhance(frame, at: now).image {
             _ = decode(VNImageRequestHandler(cgImage: image, options: [:]), at: now, recovered: true)
         }
+    }
+
+    /// Only frames the direct decoder couldn't read get here. This copies small
+    /// crops and hands them over. One at a time, never a backlog. A turn decode
+    /// needs views that are new since the last one, so two matching reads never
+    /// come from the same pixels.
+    private func readWrapped(_ buffer: CVPixelBuffer, _ anchor: BarcodeAnchor?, at now: Double) {
+        guard !wrapBusy, now - lastWrap >= wrapGap else { return }
+        let tubeTurn = !tubeBusy && now - lastTube >= tubeGap
+        // Turning is measured from the can's own center, which the code's position
+        // doesn't show. Assume the middle of the picture, as the message asks, unless
+        // the item is clearly elsewhere. The spot stays put for a whole turn.
+        let cut = LumaPlane.with(buffer) { luma -> (WrapScan.Crop?, [CurvedQR.Patch]) in
+            let spots = tubeTurn || wrapSpot == nil ? CurvedQR.spots(luma, limit: 2) : []
+            if wrapSpot == nil {
+                if let box = anchor?.bounds() {
+                    // Bars come into view a few at a time, so leave room for the rest.
+                    let room = 320 * Double(max(1, min(luma.width, luma.height) / 900))
+                    wrapSpot = .init(x: Double(box.midX), y: Double(box.midY), size: max(room, Double(max(box.width, box.height)) * 1.3))
+                } else { wrapSpot = spots.first }
+                let middle = 160 * Double(max(1, min(luma.width, luma.height) / 900))
+                if let spot = wrapSpot, abs(spot.x - Double(luma.width) / 2) < middle, abs(spot.y - Double(luma.height) / 2) < middle {
+                    wrapSpot = .init(x: Double(luma.width) / 2, y: Double(luma.height) / 2, size: middle * 2)
+                }
+                spotTime = now
+            }
+            let crop = wrapSpot.map { WrapScan.Crop(luma, x: $0.x, y: $0.y, size: $0.size) } ?? WrapScan.Crop(luma)
+            return (crop, tubeTurn ? spots.compactMap { CurvedQR.cut(luma, $0.x, $0.y, $0.size) } : [])
+        }
+        guard let cut = cut, let crop = cut.0 else { return }
+        if tubeTurn { readTube(cut.1, at: now) }
+        wrapBusy = true
+        lastWrap = now
+        let run = wrapRun, pause = max(0.6, pacer.confirmation)
+        wrapQueue.async {
+            let began = ProcessInfo.processInfo.systemUptime
+            let guide = self.wrap.add(crop, at: now, pause: pause)
+            self.showWrap(guide)
+            let cost = ProcessInfo.processInfo.systemUptime - began
+            self.wrap.capacity = cost < 0.006 ? 50 : cost < 0.02 ? 30 : 15
+            let found = self.decodeWrapped(at: began)
+            self.analysis.async {
+                self.wrapBusy = false
+                self.wrapGap = max(1.0 / 30, cost)
+                // Keep looking at one place long enough for a turn to show. If
+                // nothing moves there, look again for the item.
+                if guide != .idle { self.spotTime = now } else if now - self.spotTime > 2 { self.wrapSpot = nil }
+                guard self.wrapping, run == self.wrapRun, let found = found else { return }
+                // The same confirmation rules as every other read.
+                _ = self.consider(found.value, found.symbology, confidence: found.confidence, at: now, recovered: true)
+            }
+        }
+    }
+
+    /// A thin tube often shows the whole code at once, so one frame can do.
+    private func readTube(_ patches: [CurvedQR.Patch], at now: Double) {
+        lastTube = now
+        guard !patches.isEmpty else { return }
+        tubeBusy = true
+        let run = wrapRun
+        tubeQueue.async {
+            let began = ProcessInfo.processInfo.systemUptime
+            var found: (value: String, symbology: VNBarcodeSymbology, confidence: Float)?
+            for patch in patches where found == nil {
+                for image in CurvedQR.flattened(patch) where found == nil { found = self.decodeFlat(image, self.tubeRequest) }
+            }
+            let finished = ProcessInfo.processInfo.systemUptime
+            self.analysis.async {
+                self.tubeBusy = false
+                self.lastTube = finished
+                self.tubeGap = max(0.2, finished - began)
+                guard self.wrapping, run == self.wrapRun, let found = found else { return }
+                _ = self.consider(found.value, found.symbology, confidence: found.confidence, at: now, recovered: true)
+            }
+        }
+    }
+
+    /// On the queue that owns `request`.
+    private func decodeFlat(_ image: CGImage, _ request: VNDetectBarcodesRequest) -> (value: String, symbology: VNBarcodeSymbology, confidence: Float)? {
+        do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([request]) } catch { return nil }
+        let reads = (request.results ?? []).filter { $0.payloadStringValue?.isEmpty == false }
+        // Two different codes in one picture: leave it to a closer look.
+        guard Set(reads.compactMap(\.payloadStringValue)).count == 1, let best = reads.max(by: { $0.confidence < $1.confidence }),
+              let value = best.payloadStringValue else { return nil }
+        return (value, best.symbology, best.confidence)
+    }
+
+    /// wrapQueue.
+    private func decodeWrapped(at now: Double) -> (value: String, symbology: VNBarcodeSymbology, confidence: Float)? {
+        guard wrap.revision != flatRevision, now - lastFlat >= flatGap, let flat = wrap.flattened(),
+              let image = WrapScan.image(flat) else { return nil }
+        flatRevision = wrap.revision
+        defer {
+            let finished = ProcessInfo.processInfo.systemUptime
+            lastFlat = finished
+            flatGap = max(0.2, finished - now)
+        }
+        return decodeFlat(image, wrapRequest)
     }
 
     /// About 1 ms optimized but about 50 ms in an unoptimized Debug build on the Intel
@@ -711,7 +912,7 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         lastSymbol = time
         let code = Self.normalize(value, symbology)
         let reliable = code.kind == .qr || code.kind == .aztec || code.kind == .pdf417
-        let repeated = previous.map { $0.value == value && time > $0.time && time - $0.time < 0.5 } ?? false
+        let repeated = previous.map { $0.value == value && time > $0.time && time - $0.time < pacer.confirmation } ?? false
         previous = (value, time)
         // A complementary pair may appear only once. Accept a fully decoded
         // error-corrected symbol at high confidence even from that single pair.
@@ -800,6 +1001,7 @@ struct CameraScanView: View {
     #if os(iOS)
     @AppStorage("scannerLens") private var savedLens = CameraManager.Lens.auto.rawValue
     #endif
+    @AppStorage("scanWrapping") private var wrapping = false
     /// The opening instruction shows briefly, then only status changes appear.
     @State private var introDone = false
     @State private var shownMessage = ""
@@ -816,7 +1018,7 @@ struct CameraScanView: View {
             #else
             CameraPreview(session: scanner.session, onRotate: scanner.interfaceRotated,
                           onFocus: scanner.focus, onZoom: scanner.zoom,
-                          onPress: { if scanner.torchAvailable { scanner.toggleTorch() } })
+                          onPress: scanner.status == .scanning ? { scanner.toggleTorch() } : nil)
                 .ignoresSafeArea()
             #endif
 
@@ -846,6 +1048,16 @@ struct CameraScanView: View {
                     }
                     #endif
                     Spacer()
+                    Button { wrapping.toggle() } label: {
+                        Image(systemName: wrapping ? "cylinder.fill" : "cylinder")
+                            .font(.system(size: 19))
+                            .foregroundColor(wrapping ? .yellow : .white)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(Color.black.opacity(0.6)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(wrapping ? "Turn off curved label scanning" : "Turn on curved label scanning")
+                    .help("Curved labels (experimental): hold the camera still and turn the item")
                     #if os(macOS)
                     Button { light.toggle() } label: {
                         Image(systemName: light ? "sun.max.fill" : "sun.max")
@@ -857,7 +1069,7 @@ struct CameraScanView: View {
                     .buttonStyle(.plain)
                     .help(light ? "Turn off screen light" : "Turn on screen light")
                     #else
-                    if scanner.torchAvailable && !scanner.hasCameraControl {
+                    if scanner.torchAvailable && !scanner.controlsFullscreen {
                         Button { scanner.toggleTorch() } label: {
                             Image(systemName: scanner.torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
                                 .font(.system(size: 22))
@@ -891,8 +1103,10 @@ struct CameraScanView: View {
                     .help(scanner.resolution.isEmpty ? "Camera scanner" : "Camera input: " + scanner.resolution)
                     #endif
                 #if os(iOS)
-                if scanner.lenses.count > 1 && !scanner.hasCameraControl {
+                if scanner.lenses.count > 1 {
                     lensPicker.padding(.top, 10)
+                        .disabled(scanner.controlsFullscreen)
+                        .accessibilityHidden(scanner.controlsFullscreen)
                         .opacity(scanner.controlsFullscreen ? 0 : 1)
                         .animation(.easeInOut(duration: 0.2), value: scanner.controlsFullscreen)
                 }
@@ -914,6 +1128,11 @@ struct CameraScanView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             scanner.backlight.restore()
         }
+        #else
+        .onReceive(NotificationCenter.default.publisher(for: .AVCaptureSessionWasInterrupted, object: scanner.session)
+            .receive(on: DispatchQueue.main), perform: scanner.interruptionChanged)
+        .onReceive(NotificationCenter.default.publisher(for: .AVCaptureSessionInterruptionEnded, object: scanner.session)
+            .receive(on: DispatchQueue.main), perform: scanner.interruptionChanged)
         #endif
         .onAppear {
             scanner.onCode = { code in
@@ -925,7 +1144,9 @@ struct CameraScanView: View {
             scanner.preferredLens = CameraManager.Lens(rawValue: savedLens) ?? .auto
             #endif
             scanner.start()
+            scanner.setWrapping(wrapping)
         }
+        .onChange(of: wrapping) { scanner.setWrapping($0) }
         .onDisappear { scanner.stop() }
     }
 
@@ -982,11 +1203,23 @@ struct CameraScanView: View {
         #endif
     }
 
+    /// Mac previews are mirrored, so never say left or right.
+    private var wrapMessage: String? {
+        guard wrapping else { return nil }
+        switch scanner.wrapGuide {
+        case .idle: return "Curved label mode: show the code, then turn the item slowly if it isn't read"
+        case .turning(let progress): return "Keep turning the same way · \(Int(progress * 100))%"
+        case .slower: return "Turn more slowly"
+        case .steady: return "Hold steady and keep the item in the middle"
+        }
+    }
+
     /// nil hides the message bar.
     private var message: String? {
         switch scanner.status {
         case .starting: return "Starting camera…"
         case .scanning:
+            if let text = wrapMessage { return text }
             switch scanner.signal {
             case .anchor: return "Barcode found, reading…"
             case .partial: return "Partial scan, try again"
@@ -1034,7 +1267,36 @@ struct CameraPreview: UIViewRepresentable {
         var onRotate: (UIInterfaceOrientation) -> Void = { _ in }
         var onFocus: ((CGPoint) -> Void)?
         var onZoom: ((CGFloat) -> Void)?
-        var onPress: (() -> Void)?
+        var onPress: (() -> Void)? {
+            didSet { if (oldValue == nil) != (onPress == nil) { updateButtons() } }
+        }
+        private var buttons: UIInteraction?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            updateButtons()
+        }
+
+        private func updateButtons() {
+            guard window != nil, onPress != nil else {
+                if let interaction = buttons {
+                    removeInteraction(interaction)
+                    buttons = nil
+                    cameraControlLog("Preview buttons detached")
+                }
+                return
+            }
+            guard buttons == nil else { return }
+            guard let interaction = CameraRuntime.pressInteraction({ [weak self] in
+                guard let self = self, self.window != nil, self.buttons != nil,
+                      let session = self.previewLayer.session,
+                      session.isRunning, !session.isInterrupted else { return }
+                self.onPress?()
+            }) else { return }
+            buttons = interaction
+            addInteraction(interaction)
+            cameraControlLog("Preview buttons attached \(interaction.view === self)")
+        }
         private var reported = UIInterfaceOrientation.unknown
 
         @objc func focus(_ gesture: UITapGestureRecognizer) {
@@ -1082,10 +1344,11 @@ struct CameraPreview: UIViewRepresentable {
         }
         view.onRotate = onRotate
         view.onPress = onPress
-        if onPress != nil, let interaction = CameraRuntime.pressInteraction({ [weak view] in view?.onPress?() }) {
-            view.addInteraction(interaction)
-        }
         return view
+    }
+
+    static func dismantleUIView(_ uiView: PreviewView, coordinator: ()) {
+        uiView.onPress = nil
     }
 
     func updateUIView(_ uiView: PreviewView, context: Context) {

@@ -25,6 +25,11 @@ final class AgentAccess: ObservableObject {
         let source: String
 
         init(_ item: InventoryItem) throws {
+            // Archive order, label history and code origin stay on the devices and in iCloud.
+            var item = item
+            item.archiveRevision = nil
+            item.label = nil
+            item.codeOrigin = nil
             self.item = item
             let encoder = JSONEncoder()
             encoder.outputFormatting = .sortedKeys
@@ -171,7 +176,7 @@ final class AgentAccess: ObservableObject {
                 guard state.route == cloud.serverRoute else { throw SharingProblem("Inventory account changed.") }
                 let reply = try JSONDecoder().decode(Reply.self, from: body)
                 if next.hashes != state.hashes { try save(next) }
-                guard editors.isEmpty else { message = "Waiting for the editor to close."; return }
+                guard editors.isEmpty else { throw SharingProblem("Waiting for the editor to close.") }
                 try apply(reply)
                 message = reply.conflicts.isEmpty ? "Synced at " + Date().formatted(date: .omitted, time: .standard)
                     : "Kept device changes for \(reply.conflicts.count) conflicting items."
@@ -184,7 +189,9 @@ final class AgentAccess: ObservableObject {
         var next = state
         next.hashes = [:]
         var batch = Batch(device: state.device)
-        for item in store.items where !Taxonomy.isTest(item.classification) {
+        // Archived items leave the mirror through `removed` and return in full
+        // when restored, so no server version can list or edit them meanwhile.
+        for item in store.activeItems where !Taxonomy.isTest(item.classification) {
             let change = try Change(item)
             let id = item.id.uuidString
             next.hashes[id] = change.source
@@ -196,24 +203,18 @@ final class AgentAccess: ObservableObject {
 
     func apply(_ reply: Reply) throws {
         for edit in reply.edits {
-            guard var item = store.items.first(where: { $0.id == edit.id }),
+            guard var item = store.activeItems.first(where: { $0.id == edit.id }),
                   !Taxonomy.isTest(item.classification), try Change(item).source == edit.source else { continue }
             let original = item
             if let name = edit.fields.name {
                 guard !name.isEmpty, name.count <= 256 else { throw SharingProblem("Invalid name from server.") }
                 item.name = name
             }
-            if let count = edit.fields.stockAmount {
-                guard (0...999999999).contains(count) else { throw SharingProblem("Invalid stock from server.") }
-                item.stockAmount = count
+            let action = try original.agentStockAction(amount: edit.fields.stockAmount, status: edit.fields.status)
+            if let action = action { _ = try original.applyingStock(action) }
+            if (item != original || action != nil) && !store.upsert(item, replacing: original, stock: action) {
+                throw SharingProblem(store.storageError ?? "Could not save server change.")
             }
-            if let status = edit.fields.status {
-                guard status == "inStock" || ItemStatus(rawValue: status) != nil else {
-                    throw SharingProblem("Invalid status from server.")
-                }
-                item.status = status == "inStock" ? nil : status
-            }
-            if item != original && !store.upsert(item) { throw SharingProblem("Could not save server change.") }
         }
     }
 }
@@ -231,7 +232,7 @@ struct ServerSettings: View {
                 Button("Sync with Server") { agents.sync(cloud) }
                 Button("Disconnect Server") { agents.disconnect() }
             } else {
-                Text("Connect one device per collection. This sends item details and codes without photos or test items. Server edits sync back to this device and iCloud.")
+                Text("Connect one device per collection. This sends item details and codes without photos, archived items or test items. Server edits sync back to this device and iCloud.")
                     .font(.footnote).foregroundColor(.secondary)
                 TextField("HTTPS server URL", text: $endpoint)
                     .onAppear { endpoint = agents.state.endpoint }
@@ -241,6 +242,8 @@ struct ServerSettings: View {
                     token = ""
                 }
             }
+            Text("The server receives a stock revision to protect Missing items during offline edits. Agents see the stock amount and status without the revision.")
+                .font(.footnote).foregroundColor(.secondary)
             if agents.busy { ProgressView() }
             if !agents.message.isEmpty { Text(agents.message).font(.footnote) }
         }

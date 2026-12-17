@@ -35,7 +35,7 @@ final class CloudSync: ObservableObject {
 
     var serverRoute: String { (state.account ?? "") + "/" + (state.sharedOwner ?? "") }
 
-    private var state = SyncState()
+    private(set) var state = SyncState()
     private var running = false
     private var again = false
     private var timer: Timer?
@@ -43,6 +43,8 @@ final class CloudSync: ObservableObject {
     private var retryAfter = Date.distantPast
     private var pushDebounce: DispatchWorkItem?
     private var observers: [AnyCancellable] = []
+    /// Changes received from other devices in this run, announced once at its end.
+    private(set) var notices: [InventoryNotice] = []
 
     // MARK: - Persistent sync state
 
@@ -136,6 +138,8 @@ final class CloudSync: ObservableObject {
             state.pendingDeletes.remove(id)
         case .imported(let items):
             state.enqueue(items)
+        case .updated(let ids):
+            state.pending.formUnion(ids)
         case .deleted(let id):
             state.pending.remove(id)
             state.pendingPhotos.remove(id)
@@ -182,6 +186,8 @@ final class CloudSync: ObservableObject {
                 status = await handle(error)
                 if joining != nil { sharingError = Self.userMessage(for: error) }
             }
+            // Also after a failure: what was already saved here won't be received again.
+            await announce()
             finishRun()
         }
     }
@@ -294,31 +300,14 @@ final class CloudSync: ObservableObject {
             try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0)
         }
         let notify = token != nil && state.initialPullComplete == true
-        var additions: [InventoryItem] = []
-        var flagged: [InventoryItem] = []
         var more = true
         while more {
             let page = try await database.recordZoneChanges(inZoneWith: zoneID, since: token, resultsLimit: 100)
             let records = try page.modificationResultsByID.values.map { try $0.get().record }
-            for record in records {
-                let id = UUID(uuidString: record.recordID.recordName)
-                let before = id.flatMap { id in store.items.first { $0.id == id } }
-                let added = try apply(record)
-                guard notify else { continue }
-                if let added = added, !Taxonomy.isTest(added.classification) { additions.append(added) }
-                let after = id.flatMap { id in store.items.first { $0.id == id } }
-                if let change = Self.newlyFlagged(before: before, after: after) { flagged.append(change) }
-            }
+            for record in records { try receive(record, notify: notify) }
             for deletion in page.deletions {
                 guard let id = UUID(uuidString: deletion.recordID.recordName) else { continue }
-                state.systemFields.removeValue(forKey: id)
-                // A local restore can race an older deletion in the change feed.
-                if state.pending.contains(id) {
-                    state.pendingPhotos.insert(id)
-                    continue
-                }
-                try store.applyRemoteDeletion(id)
-                state.pendingDeletes.remove(id)
+                try receiveDeletion(id, notify: notify)
             }
             token = page.changeToken
             state.initialPullComplete = !page.moreComing
@@ -326,64 +315,114 @@ final class CloudSync: ObservableObject {
             state.changeToken = try NSKeyedArchiver.archivedData(withRootObject: page.changeToken, requiringSecureCoding: true)
             try persist(state)
         }
-        if !additions.isEmpty && UserDefaults.standard.bool(forKey: "newItemAlerts") {
-            do { try await sendAlert(for: additions) }
-            catch { sharingError = "Could not show a new item alert. Check notification settings." }
-        }
-        if !flagged.isEmpty && UserDefaults.standard.bool(forKey: "newItemAlerts") {
-            do { try await sendStatusAlert(for: flagged) }
-            catch { sharingError = "Could not show a stock alert. Check notification settings." }
+    }
+
+    // MARK: Alerts
+
+    /// Applies a record and notes what it changed here. Self-echoes, duplicate
+    /// pushes and this device's own edits leave the item the same, so add nothing.
+    func receive(_ record: CKRecord, notify: Bool) throws {
+        let id = UUID(uuidString: record.recordID.recordName)
+        func saved() -> InventoryItem? { store.items.first { $0.id == id } }
+        let before = saved()
+        try apply(record)
+        if notify { notices += InventoryNotice.changes(from: before, to: saved()) }
+    }
+
+    func receiveDeletion(_ id: UUID, notify: Bool) throws {
+        // The name is gone once the record is.
+        let before = store.items.first { $0.id == id }
+        try applyDeletion(id)
+        if notify, let before = before, !Taxonomy.isTest(before.classification),
+           !store.items.contains(where: { $0.id == id }) {
+            notices.append(InventoryNotice(kind: .purged, name: before.name))
         }
     }
 
-    /// An existing item another device just marked missing or out of stock.
-    /// Self-echoes and unchanged statuses return nil, as do test objects.
-    nonisolated static func newlyFlagged(before: InventoryItem?, after: InventoryItem?) -> InventoryItem? {
-        guard let before = before, let after = after, after.itemStatus != nil,
-              after.status != before.status, !Taxonomy.isTest(after.classification) else { return nil }
-        return after
+    /// The text for everything received in this run, or nil if muted or empty.
+    /// Muted changes are dropped, so turning alerts on never replays them.
+    func takeNotice(enabled: Bool) -> String? {
+        defer { notices = [] }
+        return enabled && !notices.isEmpty ? InventoryNotice.message(for: notices) : nil
     }
 
-    private func sendStatusAlert(for items: [InventoryItem]) async throws {
+    private func announce() async {
+        guard let body = takeNotice(enabled: UserDefaults.standard.bool(forKey: "newItemAlerts")) else { return }
         let content = UNMutableNotificationContent()
         content.title = "Inventory"
-        if items.count == 1, let status = items[0].itemStatus {
-            let name = items[0].name.isEmpty ? "An item" : items[0].name
-            content.body = status == .missing ? "\(name) is missing" : "\(name) is out of stock"
-        } else {
-            content.body = "\(items.count) items marked missing or out of stock"
+        content.body = body
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        do { try await UNUserNotificationCenter.current().add(request) }
+        catch { sharingError = "Could not show an alert. Check notification settings." }
+    }
+
+    /// Another device deleted this record. Unsent work on an active item, or a
+    /// backup import the server never saw, is kept and uploaded again. An
+    /// archived copy has nothing left to protect, so it can't undo the deletion.
+    func applyDeletion(_ id: UUID) throws {
+        let known = state.systemFields.removeValue(forKey: id) != nil
+        if state.pending.contains(id), let local = store.items.first(where: { $0.id == id }),
+           !(known && local.isArchived) {
+            state.pendingPhotos.insert(id)
+            return
         }
-        content.sound = .default
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        try await UNUserNotificationCenter.current().add(request)
+        try store.applyRemoteDeletion(id)
+        state.pending.remove(id)
+        state.pendingPhotos.remove(id)
+        state.pendingDeletes.remove(id)
     }
 
-    private func sendAlert(for items: [InventoryItem]) async throws {
-        let content = UNMutableNotificationContent()
-        content.title = "Inventory"
-        content.body = items.count > 1 ? "\(items.count) new items added"
-            : items[0].name.isEmpty ? "New item added" : "\(items[0].name) was added"
-        content.sound = .default
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        try await UNUserNotificationCenter.current().add(request)
-    }
-
-    /// Only an insertion learned from the server is eligible for an alert.
+    /// Returns the item only when it was new to this device.
     @discardableResult
     func apply(_ record: CKRecord) throws -> InventoryItem? {
         guard record.recordType == Self.recordType,
               let id = UUID(uuidString: record.recordID.recordName),
               !state.pendingDeletes.contains(id) else { return nil }
-        let remote = Self.item(from: record, id: id)
-        state.systemFields[id] = Self.systemFields(of: record)
         let existing = store.items.first(where: { $0.id == id })
-        if state.pending.contains(id), let local = existing,
-           (local.modifiedAt ?? .distantPast) > (remote.modifiedAt ?? .distantPast) {
-            return nil
+        let received = try Self.item(from: record, id: id)
+        var remote = try received.reconcilingOlderEdit(with: existing).checkedRemoteStock()
+        let pending = state.pending.contains(id)
+        if let local = existing {
+            // Both label histories count, whichever edit is newer.
+            let label = LabelRecord.merged(local.label, remote.label)
+            let sameLock = local.stockLocked && remote.stockLocked && local.lockRevision == remote.lockRevision
+            let frozen = InventoryItem.frozenAmount(local.stockAmount, remote.stockAmount)
+            let keepLocal = pending && (local.modifiedAt ?? .distantPast) > (remote.modifiedAt ?? .distantPast)
+            if keepLocal {
+                // Keep newer pending metadata and photos, but accept a Missing,
+                // Found, archive or restore the offline editor had not seen.
+                var merged = local
+                merged.label = label
+                if sameLock { merged.stockAmount = frozen }
+                if remote.lockRevision > local.lockRevision { merged.copyStock(from: remote) }
+                if remote.archiveLevel > local.archiveLevel { merged.copyArchive(from: remote) }
+                if merged != local { try store.applyRemote(merged, photo: nil, keepLocalPhoto: true) }
+                state.systemFields[id] = Self.systemFields(of: record)
+                return nil
+            }
+            let recount = sameLock && remote.stockAmount != frozen
+            if local.lockRevision > remote.lockRevision || local.archiveLevel > remote.archiveLevel || label != remote.label || recount {
+                remote.label = label
+                if sameLock { remote.stockAmount = frozen }
+                // A later timestamp alone is never proof of Mark Found or a restore.
+                if local.lockRevision > remote.lockRevision { remote.copyStock(from: local) }
+                if local.archiveLevel > remote.archiveLevel { remote.copyArchive(from: local) }
+                try store.applyRemote(remote, photo: (record["photo"] as? CKAsset)?.fileURL)
+                state.systemFields[id] = Self.systemFields(of: record)
+                state.pendingPhotos.remove(id)
+                // Repair a stale server snapshot once. Its matching echo clears pending.
+                state.pending.insert(id)
+                return nil
+            }
         }
         try store.applyRemote(remote, photo: (record["photo"] as? CKAsset)?.fileURL)
+        state.systemFields[id] = Self.systemFields(of: record)
         state.pending.remove(id)
         state.pendingPhotos.remove(id)
+        // Put an older app's edit right on the server too.
+        if (received.status, received.stockAmount, received.stockRevision) != (remote.status, remote.stockAmount, remote.stockRevision),
+           received.stockRevision != nil { state.pending.insert(id) }
         return existing == nil ? remote : nil
     }
 
@@ -424,7 +463,7 @@ final class CloudSync: ObservableObject {
                             state.pendingPhotos.remove(item.id)
                         }
                     } catch let error as CKError where error.code == .serverRecordChanged {
-                        try apply(try await database.record(for: record.recordID))
+                        try receive(try await database.record(for: record.recordID), notify: state.initialPullComplete == true)
                     } catch { failure = error }
                 }
                 for recordID in deleting {
@@ -471,7 +510,7 @@ final class CloudSync: ObservableObject {
         return record
     }
 
-    private static func fill(_ record: CKRecord, from item: InventoryItem) {
+    static func fill(_ record: CKRecord, from item: InventoryItem) {
         record["name"] = item.name
         record["loggingDate"] = item.loggingDate
         record["manufacturer"] = item.manufacturer
@@ -485,16 +524,43 @@ final class CloudSync: ObservableObject {
             .flatMap { String(data: $0, encoding: .utf8) }
         record["modifiedAt"] = item.modifiedAt ?? Date()
         record["status"] = item.status
+        if let revision = item.stockRevision { record["stockRevision"] = revision }
+        if let label = item.label {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            record["labelState"] = (try? encoder.encode(label)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        // Never cleared once set (see Worth), so nil only means an older record.
+        if let currency = item.currency { record["currency"] = currency }
+        if let state = item.worthState { record["worthState"] = state }
+        if let origin = item.codeOrigin { record["codeOrigin"] = origin }
+        // Written only once an item has been archived. The revision is always
+        // explicit, so a restore never depends on the date being cleared.
+        if let revision = item.archiveRevision {
+            record["archiveRevision"] = revision
+            record["archivedAt"] = item.archivedAt
+        }
     }
 
-    private static func item(from record: CKRecord, id: UUID) -> InventoryItem {
+    private static func item(from record: CKRecord, id: UUID) throws -> InventoryItem {
+        func integer(_ field: String) throws -> Int? {
+            guard let raw = record[field] else { return nil }
+            guard let number = raw as? NSNumber,
+                  CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let count = Int(exactly: number) else { throw StockProblem.invalid }
+            return count
+        }
         var item = InventoryItem()
         item.id = id
         item.name = record["name"] as? String ?? ""
         item.loggingDate = record["loggingDate"] as? Date ?? Date()
         item.manufacturer = record["manufacturer"] as? String ?? ""
         item.averageWorth = record["averageWorth"] as? Double
-        item.stockAmount = (record["stockAmount"] as? NSNumber)?.intValue
+        item.currency = record["currency"] as? String
+        item.worthState = record["worthState"] as? String
+        item.codeOrigin = record["codeOrigin"] as? String
+        item.stockAmount = try integer("stockAmount")
+        item.stockRevision = try integer("stockRevision")
         item.details = record["details"] as? String ?? ""
         item.barcode = record["barcode"] as? String
         item.codeType = record["codeType"] as? String
@@ -503,6 +569,15 @@ final class CloudSync: ObservableObject {
             .flatMap { $0.data(using: .utf8) }
             .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
         item.modifiedAt = record["modifiedAt"] as? Date
+        item.label = (record["labelState"] as? String)
+            .flatMap { try? JSONDecoder().decode(LabelRecord.self, from: Data($0.utf8)) }
+        // The revision decides. A missing date must not bring an item back.
+        if let revision = try integer("archiveRevision"), revision > 0 {
+            item.archiveRevision = revision
+            if revision % 2 == 1 {
+                item.archivedAt = record["archivedAt"] as? Date ?? item.modifiedAt ?? Date()
+            }
+        }
         item.status = record["status"] as? String
         item.hasImage = record["photo"] != nil
         return item
@@ -523,7 +598,10 @@ final class CloudSync: ObservableObject {
                                  stockAmount: 1, details: "Temporary", hasImage: true,
                                  barcode: "000123", codeType: "code128", classification: "other",
                                  attributes: ["location": "Sample"], modifiedAt: Date(),
-                                 status: ItemStatus.missing.rawValue)
+                                 status: ItemStatus.missing.rawValue, stockRevision: 1,
+                                 archivedAt: Date(), archiveRevision: 1, label: LabelRecord(),
+                                 currency: "USD", worthState: Worth.unsetKey,
+                                 codeOrigin: InventoryItem.generatedOrigin(1))
         let id = CKRecord.ID(recordName: item.id.uuidString, zoneID: zone)
         let record = CKRecord(recordType: recordType, recordID: id)
         fill(record, from: item)
@@ -633,5 +711,69 @@ extension CloudSync.SyncState {
         var next = Self(account: account, sharedOwner: owner)
         next.enqueue(items)
         return next
+    }
+}
+
+/// One change another device made, worked out from the saved item before and
+/// after. Steps that happened and reversed between syncs are not reported.
+struct InventoryNotice: Equatable {
+    enum Kind: CaseIterable {
+        case unlabeled, missing, outOfStock, found, restocked, added, archived, restored, purged
+    }
+    let kind: Kind
+    let name: String
+
+    static func changes(from before: InventoryItem?, to after: InventoryItem?) -> [InventoryNotice] {
+        guard let after = after, !Taxonomy.isTest(after.classification) else { return [] }
+        var kinds = [Kind]()
+        if let before = before {
+            if after.isArchived {
+                // An archived item has no stock or label news.
+                if !before.isArchived { kinds = [.archived] }
+            } else {
+                if before.isArchived { kinds.append(.restored) }
+                switch (before.itemStatus, after.itemStatus) {
+                case (.missing, .missing), (.outOfStock, .outOfStock): break
+                case (_, .missing): kinds.append(.missing)
+                case (.missing, _) where after.status == nil || after.itemStatus == .outOfStock:
+                    kinds.append(.found)   // alone, even when the count is zero
+                case (_, .outOfStock): kinds.append(.outOfStock)
+                case (.outOfStock, nil) where after.status == nil && (after.stockAmount ?? 0) > 0:
+                    kinds.append(.restocked)
+                default: break
+                }
+                // A report this device hasn't seen, still waiting for a new label.
+                let known = Set(before.label?.events ?? [])
+                if after.labelWarning, after.label?.events.contains(where: { $0.action == "unlabeled" && !known.contains($0) }) == true {
+                    kinds.append(.unlabeled)
+                }
+            }
+        } else if !after.isArchived {
+            kinds = [.added]
+        }
+        return kinds.map { InventoryNotice(kind: $0, name: after.name) }
+    }
+
+    /// One line per kind of change, the most urgent first.
+    static func message(for notices: [InventoryNotice]) -> String {
+        Kind.allCases.compactMap { kind in
+            let matches = notices.filter { $0.kind == kind }
+            guard let first = matches.first else { return nil }
+            let one = matches.count == 1
+            let who = one ? (first.name.isEmpty ? "An item" : first.name) : "\(matches.count) items"
+            let was = one ? "was" : "were", has = one ? "is" : "are"
+            switch kind {
+            case .unlabeled:
+                return "\(who) \(one ? "has" : "have") no label. Print \(one ? "a replacement so it isn't" : "replacements so they aren't") misplaced, damaged or lost."
+            case .missing: return "\(who) \(has) missing."
+            case .outOfStock: return "\(who) \(has) out of stock."
+            case .found: return "\(who) \(was) found."
+            case .restocked: return "\(who) \(was) restocked."
+            case .added: return "\(who) \(was) added."
+            case .archived: return "\(who) \(was) moved to the Archive."
+            case .restored: return "\(who) \(was) restored from the Archive."
+            case .purged: return "\(who) \(was) permanently deleted."
+            }
+        }.joined(separator: "\n")
     }
 }

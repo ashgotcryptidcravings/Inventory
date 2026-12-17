@@ -15,6 +15,9 @@ struct ClassificationEditor: View {
     var style: Style = .menus
     /// Tile and breadcrumb color, so New Item Setup can theme it.
     var accent: Color = .accentColor
+    /// Offered above the picker. Tapping one is the only way it applies.
+    var suggestions: [ObjectCatalog.Suggestion] = []
+    @FocusState private var focusedField: String?
 
     private var node: TaxonomyNode? { Taxonomy.node(id: classification) }
 
@@ -38,6 +41,7 @@ struct ClassificationEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if !suggestions.isEmpty { suggestionList }
             switch style {
             case .menus:
                 // Cascading pickers
@@ -64,7 +68,66 @@ struct ClassificationEditor: View {
                     }
                 }
             }
+            if hiddenCount > 0 {
+                Text("\(hiddenCount) saved detail\(hiddenCount == 1 ? " doesn't" : "s don't") apply to this type. \(hiddenCount == 1 ? "It's" : "They're") kept and come\(hiddenCount == 1 ? "s" : "") back if you switch to a type that uses \(hiddenCount == 1 ? "it" : "them").")
+                    .font(.footnote).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+        #if os(iOS)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                if focusedField != nil {
+                    Spacer()
+                    Button("Done") { focusedField = nil }
+                }
+            }
+        }
+        #endif
+    }
+
+    private var hiddenCount: Int {
+        InventoryItem(classification: classification, attributes: attributes).hiddenAttributeCount
+    }
+
+    private var suggestionList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(ObjectCatalog.isTie(suggestions) ? "Could be one of these" : "Suggested")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white.opacity(0.6))
+            ForEach(suggestions) { suggestion in
+                if let node = Taxonomy.node(id: suggestion.classification) {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            attributes = ObjectCatalog.apply(suggestion, to: attributes)
+                            choose(suggestion.classification)
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: node.effectiveGlyph?.symbolName ?? "circle").frame(width: 22)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(node.pathName).font(.system(size: 14, weight: .medium))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(detail(suggestion, node)).font(.footnote).foregroundColor(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .multilineTextAlignment(.leading)
+                        .inventoryFieldBox()
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Uses this type")
+                }
+            }
+        }
+    }
+
+    private func detail(_ suggestion: ObjectCatalog.Suggestion, _ node: TaxonomyNode) -> String {
+        let adds = node.allFields.filter { suggestion.facts[$0.id] != nil && (attributes?[$0.id] ?? "").isEmpty }.map(\.label)
+        return suggestion.reason.text + (suggestion.learned ? " in this inventory" : "")
+            + (adds.isEmpty ? "" : ". Also fills \(adds.joined(separator: ", "))")
     }
 
     // MARK: - Classification pickers
@@ -107,6 +170,9 @@ struct ClassificationEditor: View {
     @ViewBuilder private var tileBrowser: some View {
         let path = node?.path ?? []
         if !path.isEmpty {
+            // Each capsule keeps its own width on one line. The newest stays in view.
+            ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: Platform.isMac) {
             HStack(spacing: 6) {
                 ForEach(Array(path.enumerated()), id: \.offset) { depth, step in
                     if depth > 0 {
@@ -117,6 +183,8 @@ struct ClassificationEditor: View {
                     Button { withAnimation(.easeOut(duration: 0.2)) { choose(depth == 0 ? nil : path[depth - 1].id) } } label: {
                         Label(step.name, systemImage: step.effectiveGlyph?.symbolName ?? "circle")
                             .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(Capsule().fill(accent.opacity(depth == path.count - 1 ? 1 : 0.35)))
@@ -124,7 +192,13 @@ struct ClassificationEditor: View {
                     }
                     .buttonStyle(.plain)
                     .help("Choose a different \(depth == 0 ? "category" : "type")")
+                    .id(step.id)
                 }
+            }
+            .padding(.bottom, Platform.isMac ? 14 : 0)   // clear of the scroll bar
+            }
+            .onAppear { reveal(path.last?.id, proxy) }
+            .onChange(of: path.last?.id) { reveal($0, proxy) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -158,6 +232,12 @@ struct ClassificationEditor: View {
                 }
             }
         }
+    }
+
+    /// After the new capsule has been laid out.
+    private func reveal(_ id: String?, _ proxy: ScrollViewProxy) {
+        guard let id = id else { return }
+        DispatchQueue.main.async { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .trailing) } }
     }
 
     // MARK: - Field editors
@@ -197,6 +277,10 @@ struct ClassificationEditor: View {
             HStack(spacing: 6) {
                 TextField("0", text: numeric(field.id))
                     .textFieldStyle(.plain)
+                    .focused($focusedField, equals: field.id)
+                    #if os(iOS)
+                    .keyboardType(.decimalPad)
+                    #endif
                 if !unit.isEmpty { Text(unit).foregroundColor(.secondary) }
             }
             .inventoryFieldBox()
@@ -224,17 +308,14 @@ struct ClassificationEditor: View {
         }
     }
 
-    /// Text binding that only keeps digits and one decimal point.
+    /// Keeps digits and either decimal mark, as typed. Dropping the comma used
+    /// to turn 18,5 into 185.
     private func numeric(_ id: String) -> Binding<String> {
         let base = value(id)
         return Binding(
             get: { base.wrappedValue },
             set: { newValue in
-                var seenDot = false
-                base.wrappedValue = newValue.filter { ch in
-                    if ch == "." { defer { seenDot = true }; return !seenDot }
-                    return ch.isNumber
-                }
+                base.wrappedValue = newValue.filter { $0.isNumber || $0 == "." || $0 == "," }
             })
     }
 }

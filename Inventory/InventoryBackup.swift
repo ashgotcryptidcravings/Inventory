@@ -13,7 +13,8 @@ struct InventoryBackup: Codable, FileDocument {
 
     static var readableContentTypes: [UTType] { [.json] }
 
-    /// Every saved item except test objects, which stay on this device.
+    /// Every saved item, archived ones included, except test objects, which
+    /// stay on this device. The archive fields are optional, so this is still version 1.
     init(store: InventoryStore) throws {
         version = 1
         entries = try store.items.filter { !Taxonomy.isTest($0.classification) }.map { item in
@@ -40,6 +41,7 @@ struct InventoryBackup: Codable, FileDocument {
         self = try JSONDecoder().decode(Self.self, from: data)
         guard version == 1 else { throw CocoaError(.fileReadUnknown) }
         for entry in entries {
+            try entry.item.validateSnapshot()
             guard entry.item.hasImage == (entry.photo != nil) else { throw CocoaError(.fileReadCorruptFile) }
             if let photo = entry.photo, PlatformImage(data: photo) == nil {
                 throw CocoaError(.fileReadCorruptFile)
@@ -58,7 +60,9 @@ struct InventoryBackup: Codable, FileDocument {
             let item = entry.item
             // Test objects from an older backup are never imported.
             guard !ids.contains(item.id), !Taxonomy.isTest(item.classification) else { return false }
-            if let code = item.barcode?.trimmingCharacters(in: .whitespacesAndNewlines),
+            // Archived entries may share a code. Restoring one checks for conflicts,
+            // so skipping it here would only lose it.
+            if !item.isArchived, let code = item.barcode?.trimmingCharacters(in: .whitespacesAndNewlines),
                !code.isEmpty, !codes.insert(code).inserted { return false }
             ids.insert(item.id)
             return true

@@ -21,6 +21,7 @@ enum CodeKind: String, CaseIterable, Identifiable {
     }
 
     var is2D: Bool { self == .qr || self == .aztec }
+    var isRetail: Bool { self == .ean13 || self == .upcA || self == .ean8 }
 
     var symbolName: String { is2D ? "qrcode" : "barcode" }
 
@@ -68,6 +69,21 @@ enum CodeRenderer {
         image(for: code, kind: kind)?.kind == kind
     }
 
+    /// The types worth offering for `code`, all of them while it is empty. Cheap
+    /// enough to run per keystroke: 2D types only need drawing for long values.
+    static func kinds(for code: String) -> [CodeKind] {
+        guard !code.isEmpty else { return CodeKind.allCases }
+        return CodeKind.allCases.filter { kind in
+            switch kind {
+            case .ean13: return RetailCode.ean13Modules(code) != nil
+            case .upcA: return RetailCode.ean13Modules("0" + code) != nil
+            case .ean8: return RetailCode.ean8Modules(code) != nil
+            case .code128: return Code128.modules(for: code) != nil
+            case .qr, .pdf417, .aztec: return code.utf8.count <= 500 || canDraw(code, as: kind)
+            }
+        }
+    }
+
     private static func draw(_ code: String, _ kind: CodeKind) -> (image: CGImage, kind: CodeKind)? {
         guard !code.isEmpty else { return nil }
         if let image = render(code, kind) { return (image, kind) }
@@ -100,6 +116,15 @@ enum CodeRenderer {
             filter.message = Data(code.utf8)
             return image(from: filter.outputImage)
         }
+    }
+
+    /// PDF417 with a fixed number of data columns, for labels that turn it upright.
+    static func pdf417(_ code: String, columns: Int) -> CGImage? {
+        let filter = CIFilter.pdf417BarcodeGenerator()
+        filter.message = Data(code.utf8)
+        filter.dataColumns = Float(columns)
+        filter.correctionLevel = 2
+        return image(from: filter.outputImage)
     }
 
     private static func linear(_ modules: [Bool]) -> CGImage? {

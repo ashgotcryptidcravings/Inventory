@@ -41,6 +41,15 @@
 		729545003065000000000026 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000025 /* Platform.swift */; };
 		729545003065000000000028 /* CameraScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000027 /* CameraScanner.swift */; };
 		ACA645003065000000000028 /* ItemPhotoCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA645003065000000000027 /* ItemPhotoCamera.swift */; };
+		ACA6450030650000000000A2 /* ArchiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA6450030650000000000A1 /* ArchiveView.swift */; };
+		ACA645003065000000000082 /* WrapScan.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA645003065000000000081 /* WrapScan.swift */; };
+		ACA645003065000000000072 /* CurvedQR.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA645003065000000000071 /* CurvedQR.swift */; };
+		ACA6450030650000000000F2 /* GeneratedCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA6450030650000000000F1 /* GeneratedCode.swift */; };
+		ACA645003065000000000092 /* GenerateCodeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA645003065000000000091 /* GenerateCodeView.swift */; };
+		ACA6450030650000000000C2 /* Worth.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA6450030650000000000C1 /* Worth.swift */; };
+		ACA6450030650000000000D2 /* WorthField.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA6450030650000000000D1 /* WorthField.swift */; };
+		ACA6450030650000000000E2 /* ObjectCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA6450030650000000000E1 /* ObjectCatalog.swift */; };
+		ACA6450030650000000000B2 /* LabelStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA6450030650000000000B1 /* LabelStatusView.swift */; };
 		72954500306500000000002A /* iOSSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000029 /* iOSSupport.swift */; };
 		72954500306500000000002C /* CloudSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72954500306500000000002B /* CloudSync.swift */; };
 		729545003065000000000041 /* InventoryBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729545003065000000000040 /* InventoryBackup.swift */; };
@@ -93,6 +102,15 @@
 		729545003065000000000025 /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
 		729545003065000000000027 /* CameraScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScanner.swift; sourceTree = "<group>"; };
 		ACA645003065000000000027 /* ItemPhotoCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemPhotoCamera.swift; sourceTree = "<group>"; };
+		ACA6450030650000000000A1 /* ArchiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveView.swift; sourceTree = "<group>"; };
+		ACA645003065000000000081 /* WrapScan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WrapScan.swift; sourceTree = "<group>"; };
+		ACA645003065000000000071 /* CurvedQR.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CurvedQR.swift; sourceTree = "<group>"; };
+		ACA6450030650000000000F1 /* GeneratedCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneratedCode.swift; sourceTree = "<group>"; };
+		ACA645003065000000000091 /* GenerateCodeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GenerateCodeView.swift; sourceTree = "<group>"; };
+		ACA6450030650000000000C1 /* Worth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Worth.swift; sourceTree = "<group>"; };
+		ACA6450030650000000000D1 /* WorthField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorthField.swift; sourceTree = "<group>"; };
+		ACA6450030650000000000E1 /* ObjectCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObjectCatalog.swift; sourceTree = "<group>"; };
+		ACA6450030650000000000B1 /* LabelStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabelStatusView.swift; sourceTree = "<group>"; };
 		729545003065000000000029 /* iOSSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSSupport.swift; sourceTree = "<group>"; };
 		72954500306500000000002B /* CloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSync.swift; sourceTree = "<group>"; };
 		72954500306500000000002D /* Inventory-iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Inventory-iOS.entitlements"; sourceTree = "<group>"; };
@@ -151,6 +169,15 @@
 				729545003065000000000040 /* InventoryBackup.swift */,
 				729545003065000000000029 /* iOSSupport.swift */,
 				729545003065000000000027 /* CameraScanner.swift */,
+				ACA6450030650000000000A1 /* ArchiveView.swift */,
+				ACA645003065000000000081 /* WrapScan.swift */,
+				ACA645003065000000000071 /* CurvedQR.swift */,
+				ACA6450030650000000000F1 /* GeneratedCode.swift */,
+				ACA645003065000000000091 /* GenerateCodeView.swift */,
+				ACA6450030650000000000C1 /* Worth.swift */,
+				ACA6450030650000000000D1 /* WorthField.swift */,
+				ACA6450030650000000000E1 /* ObjectCatalog.swift */,
+				ACA6450030650000000000B1 /* LabelStatusView.swift */,
 				ACA645003065000000000027 /* ItemPhotoCamera.swift */,
 				729545003065000000000052 /* PrintCenter.swift */,
 				729545003065000000000050 /* SupvanPrinter.swift */,
@@ -288,6 +315,15 @@
 				729545003065000000000041 /* InventoryBackup.swift in Sources */,
 				72954500306500000000002A /* iOSSupport.swift in Sources */,
 				729545003065000000000028 /* CameraScanner.swift in Sources */,
+				ACA6450030650000000000A2 /* ArchiveView.swift in Sources */,
+				ACA645003065000000000082 /* WrapScan.swift in Sources */,
+				ACA645003065000000000072 /* CurvedQR.swift in Sources */,
+				ACA6450030650000000000F2 /* GeneratedCode.swift in Sources */,
+				ACA645003065000000000092 /* GenerateCodeView.swift in Sources */,
+				ACA6450030650000000000C2 /* Worth.swift in Sources */,
+				ACA6450030650000000000D2 /* WorthField.swift in Sources */,
+				ACA6450030650000000000E2 /* ObjectCatalog.swift in Sources */,
+				ACA6450030650000000000B2 /* LabelStatusView.swift in Sources */,
 				ACA645003065000000000028 /* ItemPhotoCamera.swift in Sources */,
 				729545003065000000000053 /* PrintCenter.swift in Sources */,
 				729545003065000000000051 /* SupvanPrinter.swift in Sources */,

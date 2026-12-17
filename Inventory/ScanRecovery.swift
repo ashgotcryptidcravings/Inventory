@@ -94,6 +94,50 @@ struct WebcamFilter {
 }
 #endif
 
+/// Keeps the direct decoder first on slow devices. Every fallback after a failed
+/// frame used to run in a row, so an Intel Mac spent most of its time on them,
+/// and reads could fall too far apart to confirm each other.
+struct ScanPacer {
+    enum Step: CaseIterable { case crop, contrast, center }
+
+    private var cycle = 0.0
+    private var last: Double?
+    private var resume = -Double.infinity
+    private var cost = 0.0
+    private var turn = 0
+
+    /// Fallbacks take turns, one per slot, when a slot costs more than this.
+    var slow: Bool { cost > 0.1 }
+
+    /// Call at the start of every analyzed frame.
+    mutating func frame(at now: Double) {
+        if let last = last, now > last, now - last < 3 { cycle = cycle == 0 ? now - last : cycle * 0.7 + (now - last) * 0.3 }
+        last = now
+    }
+
+    /// Two matching reads must be at most this far apart. Half a second, longer
+    /// only when this device can't look twice in that time.
+    var confirmation: Double {
+        let rotation = slow ? (cost + max(0.16, cost * 2)) * Double(Step.allCases.count) * 1.3 : 0
+        return min(1.5, max(0.5, cycle * 3, rotation))
+    }
+
+    /// The fallbacks to run on this frame, in order. Usually none.
+    mutating func steps(at now: Double) -> [Step] {
+        guard now >= resume else { return [] }
+        resume = now + 0.16
+        guard slow else { return Step.allCases }
+        defer { turn += 1 }
+        return [Step.allCases[turn % Step.allCases.count]]
+    }
+
+    /// Leaves at least twice as long for direct reads as the fallbacks just took.
+    mutating func finished(at now: Double, cost: Double) {
+        self.cost = self.cost == 0 ? cost : self.cost * 0.5 + cost * 0.5
+        resume = max(resume, now + cost * 2)
+    }
+}
+
 /// The decoder still has to read a complete symbol. We combine pixels, never payload fragments.
 struct ScanRecovery {
     private var last: (frame: ScanFrame, time: TimeInterval)?

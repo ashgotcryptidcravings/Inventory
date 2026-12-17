@@ -14,10 +14,13 @@ struct ScanPanel: View {
     var inSheet = false
     let onEdit: () -> Void
     var onPrintLabel: () -> Void = {}
+    var onLabel: () -> Void = {}
+    let onStock: (StockRequest) -> Void
     let onClose: () -> Void
 
     /// The code shown large in the quick view card, if one is open.
     @State private var quickView: QuickCode?
+    @State private var restoreError: String?
 
     struct QuickCode: Identifiable {
         let kind: CodeKind
@@ -25,12 +28,13 @@ struct ScanPanel: View {
         var id: String { kind.rawValue + "|" + code }
     }
 
-    private var printable: Bool { item.hasCode && !Taxonomy.isTest(item.classification) }
+    private var printable: Bool { item.hasCode && !Taxonomy.isTest(item.classification) && !item.isArchived }
 
     /// Code and details scroll under the header, so a short window can still
     /// reach everything.
     private var scrollingContent: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if item.isArchived { archivedNotice }
             // Tap a code for the quick view card.
             if Taxonomy.isTest(item.classification), let code = item.barcode {
                 AllCodesGrid(code: code, columns: 2) { kind, value in
@@ -93,6 +97,13 @@ struct ScanPanel: View {
                 Text(isNew ? "Unknown item" : (item.name.isEmpty ? "Untitled" : item.name))
                     .font(.system(size: 22, weight: .semibold))
                     .lineLimit(2)
+                // Stock and label are separate facts with separate controls.
+                if printable && !isNew {
+                    Button(action: onLabel) { LabelBadge(item: item).fixedSize() }
+                        .buttonStyle(.plain)
+                        .help("Print, verify or report this item's label")
+                        .accessibilityHint("Opens the label")
+                }
             }
             Spacer()
             // Test objects can't be printed.
@@ -106,8 +117,8 @@ struct ScanPanel: View {
                 .buttonStyle(.plain)
                 .help("Print a 40 × 30 mm label")
             }
-            // Test objects can only be viewed and deleted.
-            if !Taxonomy.isTest(item.classification) {
+            // Test objects can only be viewed and deleted. Archived items are restored first.
+            if !Taxonomy.isTest(item.classification) && !item.isArchived {
             Button(action: onEdit) {
                 Image(systemName: "pencil")
                     .font(.system(size: 18, weight: .semibold))
@@ -128,20 +139,55 @@ struct ScanPanel: View {
         }
     }
 
+    // MARK: Archive
+
+    /// A scan or code that matches an archived item lands here, in the panel
+    /// itself, because an alert could be dropped while the camera sheet closes.
+    private var archivedNotice: some View {
+        let conflict = store.restoreConflict(for: item)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("This item is in the Archive. Restore it with its photo, stock and details?")
+                .fixedSize(horizontal: false, vertical: true)
+            if item.stockLocked {
+                Text("It was archived while Missing and stays Missing until you mark it found.")
+                    .font(.callout).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let problem = conflict.map({ ArchiveProblem.codeInUse($0.displayName).localizedDescription }) ?? restoreError {
+                Text(problem).font(.callout).foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Restore") {
+                    restoreError = nil
+                    if !store.unarchive(item.id) {
+                        restoreError = store.storageError
+                        store.storageError = nil
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(conflict != nil)
+                Button("Cancel", action: onClose)
+                    .buttonStyle(.bordered)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .inventoryFieldBox()
+    }
+
     // MARK: Status
 
     private var badge: (text: String, color: Color, textColor: Color) {
         if isNew { return ("NEW", .orange, .black) }
+        if item.isArchived { return ("ARCHIVED", .gray, .white) }
         if Taxonomy.isTest(item.classification) { return ("TEST IDENTIFIER", .purple, .white) }
         switch item.itemStatus {
         case .missing: return ("MISSING", .yellow, .black)
         case .outOfStock: return ("OUT OF STOCK", .red, .white)
-        case nil: return ("IN INVENTORY", Color.green.opacity(0.8), .black)
+        case nil: return (item.stockStatusName.uppercased(), Color.green.opacity(0.8), .black)
         }
     }
 
-    /// Right-click (Mac) or long press (iPhone) to mark the item missing or out of
-    /// stock. New and test objects have no status to change.
     @ViewBuilder private var statusBadge: some View {
         let style = badge
         let capsule = Text(style.text)
@@ -150,29 +196,20 @@ struct ScanPanel: View {
             .padding(.vertical, 3)
             .background(Capsule().fill(style.color))
             .foregroundColor(style.textColor)
-        if isNew || Taxonomy.isTest(item.classification) {
+        if isNew || item.isArchived || Taxonomy.isTest(item.classification) {
             capsule
         } else {
-            capsule
-                .contextMenu {
-                    statusButton(nil, "In Inventory", "checkmark.circle")
-                    statusButton(.missing, "Mark Missing", "questionmark.circle")
-                    statusButton(.outOfStock, "Mark Out of Stock", "exclamationmark.triangle")
+            Menu {
+                StockStatusActions(item: item, onStock: onStock)
+                Button { onStock(StockRequest(item: item, mode: .amount)) } label: {
+                    Label("Stock Amount · \(item.stockDescription)", systemImage: "number")
                 }
-                .help("Right-click to mark missing or out of stock")
-                .accessibilityHint("Long press to mark missing or out of stock")
+            } label: { capsule }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Review stock amount and status")
+            .accessibilityLabel("Stock Status, \(item.stockStatusName)")
         }
-    }
-
-    private func statusButton(_ status: ItemStatus?, _ title: String, _ symbol: String) -> some View {
-        Button {
-            var updated = item
-            updated.status = status?.rawValue
-            _ = store.upsert(updated)
-        } label: {
-            Label(title, systemImage: item.itemStatus == status ? "checkmark" : symbol)
-        }
-        .disabled(item.itemStatus == status)
     }
 
     @ViewBuilder
@@ -188,9 +225,15 @@ struct ScanPanel: View {
             } else {
                 VStack(alignment: .leading, spacing: 4) {
                     if !item.manufacturer.isEmpty { row("Brand", item.manufacturer) }
-                    if let stock = item.stockAmount { row("Stock", "\(stock) units") }
-                    if let worth = item.averageWorth { row("Worth", String(format: "$%.2f", worth)) }
+                    row(item.stockLocked ? "Last known" : "Stock", item.stockDescription)
+                    if let worth = item.worthDescription() { row("Worth each", worth) }
+                    if item.stockAmount != 1, !item.stockLocked, let total = item.stockWorth {
+                        row("Stock value", Money.text(total, currency: item.currency))
+                    }
                     row("Logged", item.loggingDate.formatted(date: .abbreviated, time: .omitted))
+                    if item.hasGeneratedCode { row("Code", "Generated by Inventory") }
+                    if item.isArchived, let status = item.itemStatus { row("Status", status.name) }
+                    if let date = item.archivedAt { row("Archived", date.formatted(date: .abbreviated, time: .omitted)) }
                 }
             }
         }
@@ -445,4 +488,121 @@ struct CodeView: View {
         return CGSize(width: module * w, height: height)
     }
 
+}
+
+struct StockRequest: Identifiable {
+    enum Mode { case amount, restock, found }
+    let id = UUID()
+    let item: InventoryItem
+    let mode: Mode
+}
+
+/// The list and the live detail panel expose the same legal transitions.
+struct StockStatusActions: View {
+    @EnvironmentObject private var store: InventoryStore
+    let item: InventoryItem
+    let onStock: (StockRequest) -> Void
+
+    var body: some View {
+        if item.stockLocked {
+            Button { onStock(StockRequest(item: item, mode: .found)) } label: {
+                Label("Mark Found", systemImage: "checkmark.circle")
+            }
+        } else {
+            if item.itemStatus == .outOfStock || item.stockAmount == 0 {
+                Button { onStock(StockRequest(item: item, mode: .restock)) } label: {
+                    Label("Restock", systemImage: "plus.circle")
+                }
+            }
+            Button { store.updateStock(.missing, for: item) } label: {
+                Label("Mark Missing", systemImage: "questionmark.circle")
+            }
+            Button { store.updateStock(.outOfStock, for: item) } label: {
+                Label("Mark Out of Stock", systemImage: "exclamationmark.triangle")
+            }
+            .disabled(item.itemStatus == .outOfStock && item.stockAmount == 0)
+        }
+    }
+}
+
+struct StockSheet: View {
+    @EnvironmentObject private var store: InventoryStore
+    @Environment(\.dismiss) private var dismiss
+    let request: StockRequest
+    @State private var text: String
+    @State private var found: InventoryItem?
+
+    init(request: StockRequest) {
+        self.request = request
+        _text = State(initialValue: request.mode == .restock ? "" : request.item.stockText)
+    }
+
+    private var original: InventoryItem { found ?? request.item }
+    private var current: InventoryItem? { store.items.first { $0.id == original.id } }
+    private var restocking: Bool { request.mode == .restock }
+    private var title: String {
+        if found != nil { return "Review Stock" }
+        if request.mode == .found { return "Mark Found" }
+        return restocking ? "Restock" : "Stock Amount"
+    }
+    private var action: StockAction? {
+        if original.stockLocked { return .found }
+        guard let action = try? StockAction.parse(text, restocking: restocking),
+              (try? original.applyingStock(action)) != nil else { return nil }
+        return action
+    }
+
+    var body: some View {
+        #if os(macOS)
+        content.padding(24).frame(width: 420)
+        #else
+        ScrollView { content.padding(20) }
+            .background(Color.appBackground.ignoresSafeArea())
+        #endif
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(title).font(.title2.bold())
+            Text(original.name.isEmpty ? "Untitled" : original.name).font(.headline)
+            if current != original {
+                Text(StockProblem.stale.rawValue).foregroundColor(.orange)
+            } else {
+                if found != nil {
+                    Text("Marked Found. Keep the saved amount or adjust it below.")
+                } else if !original.stockLocked {
+                    Text("Current amount · \(original.stockDescription)").foregroundColor(.secondary)
+                }
+                StockAmountField(item: original, text: $text, restocking: restocking)
+                if original.stockLocked, let result = try? original.applyingStock(.found) {
+                    Text("Mark Found keeps the last amount and sets the status to \(result.stockStatusName).")
+                }
+            }
+            HStack {
+                Button(found != nil && text == original.stockText ? "Done" : "Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(original.stockLocked ? "Mark Found" : "Save", action: save)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(current != original || action == nil)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .alert("Stock", isPresented: Binding(get: { store.storageError != nil },
+                                             set: { if !$0 { store.storageError = nil } })) {
+            Button("OK") {}
+        } message: { Text(store.storageError ?? "") }
+    }
+
+    private func save() {
+        guard let action = action, store.updateStock(action, for: original) else { return }
+        if action == .found {
+            // Found is committed separately. Cancelling reconciliation cannot
+            // change the frozen count or accidentally mark the item missing again.
+            found = current
+        } else {
+            dismiss()
+        }
+    }
 }

@@ -8,10 +8,18 @@ struct LabelJob: Identifiable, Codable {
     let thumbnail: Data?
     var date: Date
     var destination: String?
+    /// Whether the item was saved when the label was made. A new code can be
+    /// labeled before its item is saved. nil for jobs from older versions.
+    var wasSaved: Bool?
+    /// A LabelStyle. nil for jobs from older versions, which were Classic.
+    var style: String?
+    var labelStyle: LabelStyle { LabelStyle(saved: style) }
 
-    init(item: InventoryItem, store: InventoryStore) {
+    init(item: InventoryItem, store: InventoryStore, style: LabelStyle = .classic) {
+        self.style = style.rawValue
         id = UUID()
         self.item = item
+        wasSaved = store.items.contains { $0.id == item.id }
         date = Date()
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                         kCGImageSourceCreateThumbnailWithTransform: true,
@@ -34,9 +42,13 @@ final class PrintCenter: ObservableObject {
     @Published private(set) var jobs = Jobs()
     @Published private(set) var sending = false
     @Published var error: String?
+    /// The queued job whose last attempt failed. Its output is uncertain.
+    @Published private(set) var failed: UUID?
     private let file: URL
+    private let store: InventoryStore?
 
-    init(folder: URL? = nil) {
+    init(folder: URL? = nil, store: InventoryStore? = nil) {
+        self.store = store
         let base = folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Inventory")
         file = base.appendingPathComponent("PrintJobs.json")
@@ -53,9 +65,23 @@ final class PrintCenter: ObservableObject {
         catch { self.error = "Could not save print jobs. \(error.localizedDescription)" }
     }
 
+    /// Why this label must not print now. The snapshot can outlive its item, so
+    /// check the saved one. Blocked jobs stay queued until the user removes them.
+    func problem(for item: InventoryItem, wasSaved: Bool?) -> String? {
+        guard let store = store else { return nil }
+        guard let live = store.items.first(where: { $0.id == item.id }) else {
+            return wasSaved == true ? "\(item.displayName) was permanently deleted. Remove its label from the queue." : nil
+        }
+        if live.isArchived { return "\(live.displayName) is in the Archive. Restore it to print, or remove its label from the queue." }
+        // Nothing would find the item from a label with its old code.
+        return live.barcode == item.barcode ? nil
+            : "The code of \(live.displayName) changed after this label was made. Remove it from the queue and print a new one."
+    }
+
     func enqueue(_ job: LabelJob) {
         // Test objects are never printed.
         guard !Taxonomy.isTest(job.item.classification) else { return }
+        if let problem = problem(for: job.item, wasSaved: job.wasSaved) { error = problem; return }
         jobs.queue.append(job)
         save()
     }
@@ -63,16 +89,24 @@ final class PrintCenter: ObservableObject {
     func remove(_ id: UUID) {
         guard !sending else { return }
         jobs.queue.removeAll { $0.id == id }
+        if failed == id { failed = nil }
         save()
     }
 
-    func completed(_ job: LabelJob, on destination: String) {
+    /// One history entry per print, and the saved item then awaits verification.
+    /// `confirmed` is false when a system print service only accepted the job.
+    func completed(_ job: LabelJob, on destination: String, confirmed: Bool) {
+        guard !jobs.history.contains(where: { $0.id == job.id }) else { return }
         var printed = job
         printed.destination = destination
         printed.date = Date()
         jobs.queue.removeAll { $0.id == job.id }
         jobs.history.insert(printed, at: 0)
+        if failed == job.id { failed = nil }
         save()
+        do { try store?.updateLabel(.printed(confirmed: confirmed), for: job.item.id, code: job.item.barcode ?? "") }
+        catch is LabelProblem {}   // unsaved, archived, or its code changed since: nothing to update
+        catch { self.error = "Printed, but the label status could not be saved. \(error.localizedDescription)" }
     }
 
     static func printerRaster(_ image: CGImage) -> [UInt8] {
@@ -94,7 +128,8 @@ final class PrintCenter: ObservableObject {
     /// user can connect, check an uncertain job, or print older labels in order.
     func printFromCard(_ job: LabelJob) -> Bool {
         guard !Taxonomy.isTest(job.item.classification) else { return false }
-        guard !jobs.queue.contains(where: { $0.item == job.item }) else { return false }
+        if let problem = problem(for: job.item, wasSaved: job.wasSaved) { error = problem; return false }
+        guard !jobs.queue.contains(where: { $0.item == job.item && $0.labelStyle == job.labelStyle }) else { return false }
         enqueue(job)
         guard jobs.queue.first?.id == job.id, !sending, !printer.busy,
               printer.connectedName != nil else { return false }
@@ -109,7 +144,8 @@ final class PrintCenter: ObservableObject {
             error = "Test items can't be printed. Removed it from the queue."
             return
         }
-        guard let image = LabelRenderer.bitmap(for: job.item, dpi: CGFloat(LabelSheet.printerDPI)) else {
+        if let problem = problem(for: job.item, wasSaved: job.wasSaved) { error = problem; return }
+        guard let image = LabelRenderer.bitmap(for: job.item, dpi: CGFloat(LabelSheet.printerDPI), style: job.labelStyle) else {
             error = "Could not render this label."
             return
         }
@@ -117,11 +153,15 @@ final class PrintCenter: ObservableObject {
         guard gray.contains(where: { $0 < 160 }) else { error = "Empty label."; return }
         sending = true
         error = nil
+        failed = nil
         Task {
             do {
                 try await printer.printPage(gray)
-                completed(job, on: name)
-            } catch { self.error = error.localizedDescription }
+                completed(job, on: name, confirmed: true)
+            } catch {
+                self.error = error.localizedDescription
+                failed = job.id
+            }
             sending = false
         }
     }
@@ -130,6 +170,7 @@ final class PrintCenter: ObservableObject {
 struct PrintSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var center: PrintCenter
+    @EnvironmentObject private var store: InventoryStore
 
     var body: some View {
         VStack(spacing: 0) {
@@ -164,6 +205,10 @@ struct PrintSheet: View {
                     PrintJobRow(job: job) {
                         Button("Remove") { center.remove(job.id) }.disabled(center.sending)
                     }
+                    if center.failed == job.id { failedActions(job) }
+                    if let problem = center.problem(for: job.item, wasSaved: job.wasSaved) {
+                        Label(problem, systemImage: "archivebox").font(.footnote).foregroundColor(.orange)
+                    }
                 }
                 Group {
                     Text("Last Printed").font(.headline)
@@ -185,6 +230,28 @@ struct PrintSheet: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color.appBackground.ignoresSafeArea())
+    }
+}
+
+extension PrintSheet {
+    /// A failed print may still have produced a label, so never retry by itself.
+    @ViewBuilder private func failedActions(_ job: LabelJob) -> some View {
+        let live = store.activeItems.first { $0.id == job.item.id }
+        Text("This print didn't finish. Check for a label before printing again.")
+            .font(.footnote).foregroundColor(.orange)
+        HStack {
+            Button("Try Again") { center.printNext() }
+                .disabled(center.sending || center.printer.connectedName == nil || center.jobs.queue.first?.id != job.id)
+            if let live = live, live.labelCondition != .unlabeled {
+                Button("Mark Unlabeled") {
+                    do { try store.updateLabel(.unlabeled, for: live.id) }
+                    catch { center.error = error.localizedDescription }
+                }
+            } else if live != nil {
+                Text("Marked Unlabeled").font(.footnote).foregroundColor(.orange)
+            }
+        }
+        .buttonStyle(.bordered)
     }
 }
 
@@ -253,7 +320,7 @@ private struct PrintJobRow<Actions: View>: View {
                 Spacer()
                 actions()
             }
-            if let label = LabelRenderer.bitmap(for: job.item, dpi: CGFloat(LabelSheet.printerDPI)) {
+            if let label = LabelRenderer.bitmap(for: job.item, dpi: CGFloat(LabelSheet.printerDPI), style: job.labelStyle) {
                 Image(decorative: label, scale: 1).interpolation(.none).resizable().scaledToFit()
                     .frame(maxWidth: 210).cornerRadius(6)
             }

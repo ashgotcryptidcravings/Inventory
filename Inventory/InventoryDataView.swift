@@ -81,8 +81,9 @@ struct InventoryDataView: View {
                 } catch { message = error.localizedDescription }
             }
         } message: { backup in
-            let count = backup.missing(from: store.items).count
-            Text("Add \(count) items and skip \(backup.entries.count - count) duplicates. New items will sync to the current inventory.")
+            let additions = backup.missing(from: store.items)
+            let count = additions.count, archived = additions.filter(\.item.isArchived).count
+            Text("Add \(count) items\(archived > 0 ? " (\(archived) to the Archive)" : "") and skip \(backup.entries.count - count) duplicates. New items will sync to the current inventory.")
         }
         .alert(item: $selection) { invitation in
             Alert(title: Text("Combine inventories?"), message: Text(invitation.message),
@@ -104,7 +105,7 @@ struct InventoryDataView: View {
             }
             ServerSettings()
             Section("Notifications") {
-                Toggle("New, missing and out-of-stock items from other devices", isOn: Binding(
+                Toggle("Changes from other devices", isOn: Binding(
                     get: { alerts },
                     set: { enabled in
                         guard enabled else { alerts = false; return }
@@ -115,6 +116,8 @@ struct InventoryDataView: View {
                         }
                     }
                 ))
+                Text("Alerts this device when another device adds, archives, restores or permanently deletes an item, or marks one missing, found, out of stock, restocked or unlabeled. Alerts arrive after a sync and may be delayed.")
+                    .font(.footnote).foregroundColor(.secondary)
             }
             Section("Backup • \(store.items.filter { !Taxonomy.isTest($0.classification) }.count) items") {
                 Button { exportBackup() } label: { Label("Export All Items…", systemImage: "square.and.arrow.up") }
@@ -126,7 +129,7 @@ struct InventoryDataView: View {
                 Text("Drop a .json backup here or onto the inventory grid.")
                     .font(.footnote).foregroundColor(.secondary)
                 #endif
-                Text("Export shares one JSON file by AirDrop or saves it to a file. It includes all saved items, codes, attributes, stock status and photos, but not test items. Keep it private. Imports skip existing items and codes.")
+                Text("Export shares one JSON file by AirDrop or saves it to a file. It includes all saved and archived items, codes, attributes, stock status and photos, but not test items. Keep it private. Imports skip existing items and codes, including archived ones.")
                     .font(.footnote).foregroundColor(.secondary)
             }
             #if DEBUG && os(macOS)
